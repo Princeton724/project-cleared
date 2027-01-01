@@ -4,6 +4,7 @@ export interface InputCallbacks {
   onCameraPreset: (idx: number) => void;
   onToggleGear: () => void;
   onToggleParkingBrake: () => void;
+  onTriggerCatapult: () => void;
   onFlapStep: (dir: 1 | -1) => void;
   onToggleYoke: () => void;
   onToggleQrh: () => void;
@@ -85,6 +86,7 @@ export class InputManager {
       else if (e.code === 'Digit5') this.callbacks.onCameraPreset(4);
       else if (e.code === 'KeyG') this.callbacks.onToggleGear();
       else if (e.code === 'KeyP') this.callbacks.onToggleParkingBrake();
+      else if (e.code === 'KeyK') this.callbacks.onTriggerCatapult();
       else if (e.code === 'BracketRight') this.callbacks.onFlapStep(1);
       else if (e.code === 'BracketLeft') this.callbacks.onFlapStep(-1);
       else if (e.code === 'KeyH') this.callbacks.onToggleYoke();

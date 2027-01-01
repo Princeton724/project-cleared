@@ -179,6 +179,27 @@ export class SoundEngine {
     osc.stop(t + 0.8);
   }
 
+  public playCatapultLaunch(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const t = this.ctx.currentTime;
+    // Explosive steam hiss + pneumatic shuttle roar!
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(750, t);
+    filter.frequency.exponentialRampToValueAtTime(2200, t + 1.8);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.01, t);
+    g.gain.linearRampToValueAtTime(0.55, t + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 2.5);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    src.start(t);
+    src.stop(t + 2.6);
+  }
+
   public speakGpws(code: string): void {
     if (this.muted) return;
     const map: Record<string, string> = {
@@ -206,6 +227,10 @@ export class SoundEngine {
     }
     if (code === 'CABLE_CATCH') {
       this.playCableCatch();
+      return;
+    }
+    if (code === 'CATAPULT') {
+      this.playCatapultLaunch();
       return;
     }
     if (code === 'FIRE' || code === 'PULL_UP' || code === 'WINDSHEAR') {
