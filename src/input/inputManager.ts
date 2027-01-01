@@ -2,6 +2,7 @@ import { FlightInput } from '../core/types';
 
 export interface InputCallbacks {
   onCameraPreset: (idx: number) => void;
+  onToggleExteriorView: () => void;
   onToggleGear: () => void;
   onToggleParkingBrake: () => void;
   onFlapStep: (dir: 1 | -1) => void;
@@ -9,6 +10,12 @@ export interface InputCallbacks {
   onToggleQrh: () => void;
   onAtcAck: () => void;
   onToggleMute: () => void;
+  onTogglePause: () => void;
+  onCycleTimeScale: () => void;
+  onToggleApproachGuides: () => void;
+  onToggleAutopilot: () => void;
+  onToggleAntiIce: () => void;
+  onCycleSpeedbrake: () => void;
   onGamepadClick: (ndcX: number, ndcY: number) => void;
   onFreelookDelta: (dx: number, dy: number) => void;
   onResetFreelook: () => void;
@@ -64,6 +71,11 @@ export class InputManager {
 
   private bindEvents(): void {
     window.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        this.callbacks.onTogglePause();
+        return;
+      }
       if (e.code === 'Tab') {
         e.preventDefault();
         this.callbacks.onToggleQrh();
@@ -91,6 +103,11 @@ export class InputManager {
       else if (e.code === 'KeyC') this.callbacks.onAtcAck();
       else if (e.code === 'KeyM') this.callbacks.onToggleMute();
       else if (e.code === 'KeyV') this.callbacks.onResetFreelook();
+      else if (e.code === 'KeyT') this.callbacks.onCycleTimeScale();
+      else if (e.code === 'KeyU') this.callbacks.onToggleApproachGuides();
+      else if (e.code === 'KeyO') this.callbacks.onToggleAutopilot();
+      else if (e.code === 'KeyI') this.callbacks.onToggleAntiIce();
+      else if (e.code === 'Slash') this.callbacks.onCycleSpeedbrake();
     });
 
     window.addEventListener('keyup', (e) => {
@@ -159,8 +176,7 @@ export class InputManager {
       this.vyOverlay.classList.remove('hidden');
     } else {
       this.vyOverlay.classList.add('hidden');
-      this.vyPitch = 0;
-      this.vyRoll = 0;
+      // Keep vyPitch/vyRoll decaying smoothly in poll() instead of abrupt nose snap!
     }
   }
 
@@ -219,9 +235,10 @@ export class InputManager {
       if (justPressed(2)) this.callbacks.onFlapStep(-1);
       if (justPressed(1)) this.callbacks.onFlapStep(1);
 
-      // Back/Select (8): Gear toggle, Start (9): QRH
+      // Back/Select (8): Gear toggle, Start (9): Pause, L3 (10): Toggle Exterior 3D View!
       if (justPressed(8)) this.callbacks.onToggleGear();
-      if (justPressed(9)) this.callbacks.onToggleQrh();
+      if (justPressed(9)) this.callbacks.onTogglePause();
+      if (justPressed(10)) this.callbacks.onToggleExteriorView();
 
       // R3 (11): Pure-gamepad cockpit pointer mode
       if (justPressed(11)) {
@@ -281,9 +298,16 @@ export class InputManager {
     const kbTrim = (this.keys.has('KeyX') ? 1 : 0) - (this.keys.has('KeyZ') ? 1 : 0);
     const kbBrake = this.keys.has('KeyB') ? 1 : 0;
 
+    // Smoothly decay residual virtual yoke deflection when released (prevents sudden nose drop!)
+    if (!this.virtualYokeActive && (Math.abs(this.vyPitch) > 0.002 || Math.abs(this.vyRoll) > 0.002)) {
+      const decay = Math.max(0, 1 - dt * 2.8);
+      this.vyPitch *= decay;
+      this.vyRoll *= decay;
+    }
+
     // 3. Blend sources cleanly
-    let pitch = this.kbPitch;
-    let roll = this.kbRoll;
+    let pitch = this.kbPitch + (!this.virtualYokeActive ? this.vyPitch : 0);
+    let roll = this.kbRoll + (!this.virtualYokeActive ? this.vyRoll : 0);
     let inputSource: FlightInput['inputSource'] = 'KEYBOARD';
 
     if (this.virtualYokeActive) {

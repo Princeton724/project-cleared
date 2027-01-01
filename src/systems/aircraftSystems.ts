@@ -39,7 +39,7 @@ export function createInitialAircraftState(mission: MissionConfig): AircraftStat
     precursorSec: f.precursorSec,
   }));
 
-  return {
+  const s: AircraftState = {
     x: startX,
     y: dep.elevationM + 2.2,
     z: startZ,
@@ -213,6 +213,92 @@ export function createInitialAircraftState(mission: MissionConfig): AircraftStat
     lastWarningHash: '',
     lastCautionHash: '',
   };
+  return s;
+}
+
+/**
+ * Spawns the RJ-200 stabilized on 3.4 NM Final Approach aligned with arrival runway/carrier
+ * for instant landing practice or zero-wait retry after a missed landing!
+ */
+export function createFinalApproachState(mission: MissionConfig): AircraftState {
+  const s = createInitialAircraftState(mission);
+  const arr = mission.arrival;
+  const hRad = THREE.MathUtils.degToRad(arr.headingDeg);
+  const fx = Math.sin(hRad);
+  const fz = -Math.cos(hRad);
+  const aimM = arr.style === 'CARRIER' ? 115 : 300;
+  const distM = 3.4 * NM_TO_M; // ~6.3 km out (~90 seconds to touchdown)
+  const gsTan = Math.tan(THREE.MathUtils.degToRad(3.0));
+
+  s.x = arr.x + fx * (aimM - distM);
+  s.z = arr.z + fz * (aimM - distM);
+  s.y = arr.elevationM + distM * gsTan + 18;
+
+  const initSpeedMs = 148 * 0.514444;
+  s.vx = fx * initSpeedMs;
+  s.vz = fz * initSpeedMs;
+  s.vy = -initSpeedMs * Math.sin(THREE.MathUtils.degToRad(3.0));
+  s.headingRad = hRad;
+  s.pitchRad = THREE.MathUtils.degToRad(2.2);
+  s.bankRad = 0;
+
+  s.onGround = false;
+  s.hasTakenOff = true;
+  s.iasKts = 148;
+  s.displayedIasKts = 148;
+  s.tasKts = 150;
+  s.groundSpeedKts = 148;
+  s.altitudeFt = s.y / FT_TO_M;
+  s.aglFt = (s.y - arr.elevationM - 2.2) / FT_TO_M;
+  s.vsFpm = -760;
+
+  // Fully configured for final approach!
+  s.controls.mainPwrMode = 'ON';
+  s.controls.eng1Master = true;
+  s.controls.eng2Master = true;
+  s.controls.parkingBrake = false;
+  s.controls.extLights = true;
+  s.controls.antiIce = mission.weather === 'HAIL' || mission.oatGroundC <= 5;
+  s.controls.gearLeverDown = true;
+  s.gearPos = 1;
+  s.controls.flapDetent = 1;
+  s.flapDeg = 15;
+  s.controls.speedbrakeMode = 'ARMED';
+  s.controls.throttleL = 0.42;
+  s.controls.throttleR = 0.42;
+  s.controls.pitchTrimDeg = 1.4;
+  s.controls.hdgSelected = arr.headingDeg;
+  s.controls.altSelected = Math.round((arr.elevationM + 350) / FT_TO_M);
+  s.controls.spdSelected = 136;
+
+  s.elecMainBusOk = true;
+  s.elecSecondaryBusOk = true;
+  s.hydPressurePsi = 3000;
+  for (const eng of s.engines) {
+    eng.running = true;
+    eng.starting = false;
+    eng.n1 = 56;
+    eng.n2 = 79;
+    eng.egt = 560;
+    eng.oilTemp = 92;
+  }
+
+  // Mark cruise-only failures resolved so final practice focuses cleanly on approach/landing
+  for (let i = 0; i < s.failures.length; i++) {
+    if (mission.failures[i].triggerPhase !== 'APPROACH') {
+      s.failures[i].stage = 'RESOLVED';
+    }
+  }
+
+  s.activeWaypointIdx = mission.waypoints.length - 1;
+  s.phase = 'APPROACH';
+  s.lastCalloutFt = s.aglFt;
+  s.atcMessage =
+    arr.style === 'CARRIER'
+      ? `航母舰岛 LSO：已切入五边 3.4 NM！放满 30° 襟翼(])，顺着绿色引导框压上甲板挂索！`
+      : `塔台五边接管：距 ${arr.name} 仅 3.4 NM，请放满 30° 襟翼(])，稳在 132 kt 准备拉平落地！`;
+
+  return s;
 }
 
 function addFdmEvent(

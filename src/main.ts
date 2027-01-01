@@ -6,11 +6,12 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { AircraftState, MissionConfig, WeatherPreset } from './core/types';
 import { MISSIONS } from './scenarios/missions';
-import { createInitialAircraftState, stepAircraftSystems, buildFdmReport } from './systems/aircraftSystems';
+import { createInitialAircraftState, createFinalApproachState, stepAircraftSystems, buildFdmReport } from './systems/aircraftSystems';
 import { stepFlightPhysics } from './physics/flightModel';
 import { AvionicsDisplays } from './avionics/avionicsDisplays';
 import { SkyAndAtmosphere } from './graphics/skyAndAtmosphere';
 import { WeatherSystem } from './graphics/weatherSystem';
+import { ApproachGuides } from './graphics/approachGuides';
 import { WorldScene } from './cockpit/worldScene';
 import { CockpitScene, InteractiveControl } from './cockpit/cockpitScene';
 import { AircraftExterior } from './cockpit/aircraftExterior';
@@ -28,6 +29,7 @@ class FlightGameApp {
 
   private sky: SkyAndAtmosphere;
   private weather: WeatherSystem;
+  private guides: ApproachGuides;
   private avionics: AvionicsDisplays;
   private world: WorldScene;
   private cockpit: CockpitScene;
@@ -47,6 +49,8 @@ class FlightGameApp {
   private currentMission: MissionConfig = MISSIONS[0];
   private state: AircraftState;
   private inFlight = false;
+  private paused = false;
+  private timeScale: 1 | 2 | 4 = 1;
   private debriefShown = false;
 
   private lastFrameTime = performance.now();
@@ -89,6 +93,7 @@ class FlightGameApp {
         this.state.intercomTimerSec = 4.2;
       },
     });
+    this.guides = new ApproachGuides(this.scene);
     this.avionics = new AvionicsDisplays();
     this.world = new WorldScene(this.scene, this.sky);
     this.cockpit = new CockpitScene(this.scene, this.avionics, () => this.sound.playClick());
@@ -96,42 +101,52 @@ class FlightGameApp {
 
     this.state = createInitialAircraftState(this.currentMission);
     this.world.loadMission(this.currentMission);
+    this.guides.loadMission(this.currentMission);
     this.cockpit.setTimeOfDay(this.currentMission.timeOfDay);
     this.exterior.setTimeOfDay(this.currentMission.timeOfDay);
 
     this.hud = new HudController({
-      onSelectMission: (m) => this.startMission(m),
+      onSelectMission: (m, startOnFinal) => this.startMission(m, startOnFinal),
       onCameraPreset: (idx) => this.selectCamera(idx),
       onToggleYoke: () => this.toggleYoke(),
       onAtcAck: () => this.acknowledgeAtc(),
       onToggleMute: () => this.toggleMute(),
       onCycleWeather: () => this.cycleWeather(),
-      onRetry: () => this.startMission(this.currentMission),
+      onCycleTimeScale: () => this.cycleTimeScale(),
+      onToggleGuides: () => this.toggleGuides(),
+      onResumePause: () => this.togglePause(false),
+      onRetryFinal: () => this.startMission(this.currentMission, true),
+      onRetry: () => this.startMission(this.currentMission, false),
       onNextMission: () => {
         const next = MISSIONS.find((m) => m.id === this.currentMission.id + 1);
-        if (next) this.startMission(next);
+        if (next) this.startMission(next, false);
       },
       onReturnMenu: () => this.returnToMenu(),
     });
 
     this.input = new InputManager(this.canvas, {
       onCameraPreset: (idx) => {
-        if (this.inFlight) this.selectCamera(idx);
+        if (this.inFlight && !this.paused) this.selectCamera(idx);
+      },
+      onToggleExteriorView: () => {
+        if (this.inFlight && !this.paused) {
+          this.selectCamera(this.cockpit.isExteriorView ? 0 : 4);
+        }
       },
       onToggleGear: () => {
-        if (this.inFlight && !this.state.onGround) {
+        if (this.inFlight && !this.paused && !this.state.onGround) {
           this.state.controls.gearLeverDown = !this.state.controls.gearLeverDown;
           this.sound.playClick(520, 0.05);
         }
       },
       onToggleParkingBrake: () => {
-        if (this.inFlight) {
+        if (this.inFlight && !this.paused) {
           this.state.controls.parkingBrake = !this.state.controls.parkingBrake;
           this.sound.playClick(460, 0.05);
         }
       },
       onFlapStep: (dir) => {
-        if (!this.inFlight) return;
+        if (!this.inFlight || this.paused) return;
         const next = THREE.MathUtils.clamp(this.state.controls.flapDetent + dir, 0, 2) as 0 | 1 | 2;
         if (next !== this.state.controls.flapDetent) {
           this.state.controls.flapDetent = next;
@@ -139,18 +154,48 @@ class FlightGameApp {
         }
       },
       onToggleYoke: () => {
-        if (this.inFlight) this.toggleYoke();
+        if (this.inFlight && !this.paused) this.toggleYoke();
       },
       onToggleQrh: () => {
-        if (this.inFlight) this.hud.toggleQrh();
+        if (this.inFlight && !this.paused) this.hud.toggleQrh();
       },
       onAtcAck: () => {
-        if (this.inFlight) this.acknowledgeAtc();
+        if (this.inFlight && !this.paused) this.acknowledgeAtc();
       },
       onToggleMute: () => this.toggleMute(),
+      onTogglePause: () => {
+        if (this.inFlight && !this.debriefShown) this.togglePause();
+      },
+      onCycleTimeScale: () => {
+        if (this.inFlight && !this.paused) this.cycleTimeScale();
+      },
+      onToggleApproachGuides: () => {
+        if (this.inFlight && !this.paused) this.toggleGuides();
+      },
+      onToggleAutopilot: () => {
+        if (this.inFlight && !this.paused && !this.state.onGround && this.state.elecMainBusOk && !this.state.pitotIced) {
+          this.state.controls.apMaster = !this.state.controls.apMaster;
+          if (!this.state.controls.apMaster) this.state.apDisconnectAlarmTimer = 1.0;
+          this.sound.playClick(980, 0.03);
+        }
+      },
+      onToggleAntiIce: () => {
+        if (this.inFlight && !this.paused) {
+          this.state.controls.antiIce = !this.state.controls.antiIce;
+          this.sound.playClick(860, 0.03);
+        }
+      },
+      onCycleSpeedbrake: () => {
+        if (this.inFlight && !this.paused) {
+          const order: Array<'RET' | 'ARMED' | 'FULL'> = ['RET', 'ARMED', 'FULL'];
+          this.state.controls.speedbrakeMode =
+            order[(order.indexOf(this.state.controls.speedbrakeMode) + 1) % 3];
+          this.sound.playClick(620, 0.04);
+        }
+      },
       onGamepadClick: (ndcX, ndcY) => this.triggerRaycastClickAt(ndcX, ndcY),
       onFreelookDelta: (dx, dy) => {
-        if (this.inFlight) this.cockpit.addFreelook(dx, dy);
+        if (this.inFlight && !this.paused) this.cockpit.addFreelook(dx, dy);
       },
       onResetFreelook: () => this.cockpit.resetFreelook(),
     });
@@ -163,16 +208,19 @@ class FlightGameApp {
     requestAnimationFrame((t) => this.loop(t));
   }
 
-  private startMission(mission: MissionConfig): void {
+  private startMission(mission: MissionConfig, startOnFinal = false): void {
     this.sound.unlock();
     this.currentMission = mission;
-    this.state = createInitialAircraftState(mission);
+    this.state = startOnFinal ? createFinalApproachState(mission) : createInitialAircraftState(mission);
     this.world.loadMission(mission);
+    this.guides.loadMission(mission);
     this.cockpit.setTimeOfDay(mission.timeOfDay);
     this.exterior.setTimeOfDay(mission.timeOfDay);
     this.selectCamera(0);
     this.input.toggleVirtualYoke(false);
     this.inFlight = true;
+    this.paused = false;
+    this.setTimeScale(1);
     this.debriefShown = false;
     this.hud.showInFlight();
     this.sound.playBeep(880, 0.08, 'sine', 0.15);
@@ -180,9 +228,41 @@ class FlightGameApp {
 
   private returnToMenu(): void {
     this.inFlight = false;
+    this.paused = false;
+    this.setTimeScale(1);
     this.input.toggleVirtualYoke(false);
     this.tooltipEl.classList.add('hidden');
     this.hud.showMenu();
+  }
+
+  private togglePause(force?: boolean): void {
+    this.paused = force !== undefined ? force : !this.paused;
+    this.hud.setPaused(this.paused);
+    if (this.paused) this.input.toggleVirtualYoke(false);
+  }
+
+  private setTimeScale(scale: 1 | 2 | 4): void {
+    this.timeScale = scale;
+    this.hud.setTimeScaleState(scale);
+  }
+
+  private cycleTimeScale(): void {
+    // Only allow fast-forward while airborne & safely away from ground/emergencies
+    const hasCrisis = this.state.failures.some((f) => f.stage === 'PRECURSOR' || f.stage === 'ACTIVE');
+    if (this.state.onGround || this.state.aglFt < 1000 || this.state.distToDestNm < 5.2 || hasCrisis) {
+      this.setTimeScale(1);
+      this.sound.playBeep(360, 0.1, 'triangle', 0.18);
+      return;
+    }
+    const next: 1 | 2 | 4 = this.timeScale === 1 ? 2 : this.timeScale === 2 ? 4 : 1;
+    this.setTimeScale(next);
+    this.sound.playClick(1100, 0.03);
+  }
+
+  private toggleGuides(): void {
+    this.guides.setEnabled(!this.guides.enabled);
+    this.hud.setGuidesState(this.guides.enabled);
+    this.sound.playClick(950, 0.03);
   }
 
   private selectCamera(idx: number): void {
@@ -343,11 +423,28 @@ class FlightGameApp {
     const flightInput = this.input.poll(rawDt);
     this.hud.updateGamepadStatus(this.input.gamepadConnected, this.input.gamepadName);
 
-    if (this.inFlight) {
-      // Fixed 120 Hz Physics & Systems Stepping
-      this.physicsAccumulator += rawDt;
+    if (this.inFlight && !this.paused) {
+      // Auto-drop cruise fast-forward back to 1x on failure precursor, low AGL, stall, or approach!
+      if (this.timeScale > 1) {
+        const hasCrisis = this.state.failures.some((f) => f.stage === 'PRECURSOR' || f.stage === 'ACTIVE');
+        if (
+          this.state.onGround ||
+          this.state.aglFt < 1100 ||
+          this.state.distToDestNm < 5.4 ||
+          this.state.stallWarning ||
+          this.state.apDisconnectAlarmTimer > 0 ||
+          hasCrisis
+        ) {
+          this.setTimeScale(1);
+          this.sound.playBeep(660, 0.12, 'sine', 0.18);
+        }
+      }
+
+      // Fixed 120 Hz Physics & Systems Stepping (scaled cleanly by timeScale 1x/2x/4x)
+      this.physicsAccumulator += rawDt * this.timeScale;
       let steps = 0;
-      while (this.physicsAccumulator >= this.FIXED_DT && steps < 8) {
+      const maxSteps = 8 * this.timeScale;
+      while (this.physicsAccumulator >= this.FIXED_DT && steps < maxSteps) {
         stepFlightPhysics(this.state, flightInput, this.currentMission, this.FIXED_DT);
         stepAircraftSystems(this.state, this.currentMission, this.FIXED_DT);
         this.physicsAccumulator -= this.FIXED_DT;
@@ -360,6 +457,7 @@ class FlightGameApp {
       // Check Mission End / Crash -> Show Blackbox FDM Debrief
       if ((this.state.completed || this.state.crashed) && !this.debriefShown) {
         this.debriefShown = true;
+        this.setTimeScale(1);
         this.input.toggleVirtualYoke(false);
         this.tooltipEl.classList.add('hidden');
         const report = buildFdmReport(this.state, this.currentMission);
@@ -367,12 +465,14 @@ class FlightGameApp {
       }
     }
 
-    // Always update 3D visuals, Weather & Avionics screens
+    // Always update 3D visuals, Weather, 3D Approach Guides & Avionics screens
+    const visDt = this.paused ? 0 : rawDt;
     this.avionics.update(this.state, this.currentMission);
-    this.world.update(this.state, this.currentMission, rawDt);
-    this.cockpit.update(this.state, this.camera, rawDt);
-    this.exterior.update(this.state, this.currentMission, this.cockpit.isExteriorView, rawDt);
-    this.weather.update(this.state, this.camera, rawDt);
+    this.world.update(this.state, this.currentMission, visDt);
+    this.cockpit.update(this.state, this.camera, visDt);
+    this.exterior.update(this.state, this.currentMission, this.cockpit.isExteriorView, visDt);
+    this.weather.update(this.state, this.camera, visDt);
+    this.guides.update(this.state, this.currentMission, this.camera, this.inFlight && !this.debriefShown);
     this.composer.render();
 
     requestAnimationFrame((t) => this.loop(t));

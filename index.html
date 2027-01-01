@@ -23,6 +23,13 @@
         </div>
       </div>
 
+      <!-- 3D Projected Target Runway/Carrier Diamond Marker -->
+      <div id="target-rwy-marker" class="target-rwy-marker hidden">
+        <div class="trm-diamond"></div>
+        <div id="trm-name" class="trm-name">RW09</div>
+        <div id="trm-dist" class="trm-dist">5.2 NM</div>
+      </div>
+
       <!-- Hover Tooltip & Gamepad Pure Cursor -->
       <div id="cockpit-tooltip" class="hidden"></div>
       <div id="gamepad-cursor" class="hidden"></div>
@@ -48,6 +55,8 @@
         </div>
 
         <div class="hud-right">
+          <button id="btn-timescale" class="hud-btn" title="巡航快进 (T)：1x / 2x / 4x">⏩ 1x</button>
+          <button id="btn-guides" class="hud-btn active-guide" title="开关 3D 空中进近引导框 (U)">🟦 引导框</button>
           <button id="btn-weather" class="hud-btn weather-btn" title="实时切换天气：晴/暴雨/闪电雷暴/冰雹">☀️ 晴朗</button>
           <span id="input-badge" class="badge">键鼠</span>
           <button id="btn-qrh" class="hud-btn warn-outline">检查单 (Tab)</button>
@@ -118,6 +127,8 @@
           <span><b>[/]</b> 襟翼</span>
           <span><b>B</b> 脚刹</span>
           <span><b>Space</b> 虚拟摇杆</span>
+          <span><b>O</b> AP / <b>I</b> 防冰 / <b>/</b> 减速板</span>
+          <span><b>T</b> 快进 / <b>U</b> 引导框 / <b>Esc</b> 暂停</span>
           <span><b>1~5</b> 切视角</span>
         </div>
       </div>
@@ -140,10 +151,10 @@
       <div id="menu-overlay" class="overlay">
         <div class="menu-card">
           <div class="menu-header">
-            <div class="logo-badge">RJ-200 SIMULATOR // GDD v1.1</div>
-            <h1>临界航班 <span>Project Cleared</span></h1>
+            <div class="logo-badge">RJ-200 SIMULATOR // v1.1-UX 流畅操作版</div>
+            <h1>临界航班 <span>Project Cleared · UX Edition</span></h1>
             <p class="subtitle">
-              19 项真联动 3D 驾驶舱 · 航母舰岛/乡间土路/珊瑚海岛跑道 · 暴雨闪电冰雹天气系统 · 支持手柄与外部 3D 视角
+              新增：五边 3.4 NM 一键直飞/重试 · 巡航 2x/4x 智能快进 · 3D 空中进近引导框 · Esc 暂停与全快捷键补齐
             </p>
           </div>
 
@@ -157,6 +168,21 @@
               <span>🛫 建议先选 <b>Lv.1</b> 体验起飞，随时按 <b>5</b> 切换外部 3D 第三视角观察机身与跑道</span>
               <span>📌 左上角自带实时起飞/降落步骤指引，按 <b>Tab</b> 随时查看完整检查单</span>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Esc Pause Overlay -->
+      <div id="pause-overlay" class="overlay hidden">
+        <div class="pause-card">
+          <div class="logo-badge">FLIGHT PAUSED // v1.1-UX</div>
+          <h2>飞行已暂停</h2>
+          <p class="subtitle">按 Esc 随时继续执飞，或一键跳至五边进近练习降落</p>
+          <div class="pause-actions">
+            <button id="btn-pause-resume" class="primary-btn">▶ 继续飞行 (Esc)</button>
+            <button id="btn-pause-final" class="primary-btn alt">🛬 从五边 3.4 NM 重练降落</button>
+            <button id="btn-pause-restart" class="secondary-btn">🔄 从头重飞本关</button>
+            <button id="btn-pause-menu" class="secondary-btn">☰ 返回航线菜单</button>
           </div>
         </div>
       </div>
@@ -177,7 +203,8 @@
           <div id="debrief-events" class="debrief-events"></div>
 
           <div class="debrief-actions">
-            <button id="btn-retry" class="primary-btn">重新执飞本航线</button>
+            <button id="btn-retry-final" class="primary-btn" style="background:#f59e0b;color:#111;">🛬 从五边进近重试 (3.4 NM)</button>
+            <button id="btn-retry" class="primary-btn">从头重新执飞</button>
             <button id="btn-next-mission" class="primary-btn alt">下一关航线</button>
             <button id="btn-debrief-menu" class="secondary-btn">返回航线选择</button>
           </div>
