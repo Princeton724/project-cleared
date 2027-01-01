@@ -1,6 +1,42 @@
 import * as THREE from 'three';
-import { AircraftState, FlightInput, MissionConfig } from '../core/types';
+import { AircraftState, FlightInput, MissionConfig, RunwayDef, WeatherPreset } from '../core/types';
 import { FT_TO_M, KTS_TO_MS, M_TO_FT, MS_TO_KTS } from '../scenarios/missions';
+
+/**
+ * Shared Carrier Ocean Swell motion (used identically by 3D Carrier mesh & Flight Physics!)
+ */
+export function getCarrierMotion(
+  timeSec: number,
+  weather: WeatherPreset
+): { heaveM: number; pitchRad: number; rollRad: number } {
+  const amp = weather === 'HAIL' ? 1.25 : weather === 'STORM' ? 1.1 : weather === 'RAIN' ? 0.65 : 0.35;
+  return {
+    heaveM: Math.sin(timeSec * 0.65) * 0.72 * amp,
+    pitchRad: Math.sin(timeSec * 0.52 + 0.8) * THREE.MathUtils.degToRad(1.15) * amp,
+    rollRad: Math.cos(timeSec * 0.41) * THREE.MathUtils.degToRad(0.85) * amp,
+  };
+}
+
+/**
+ * Exact runway surface elevation at alongM, accounting for Carrier Pitching Deck & Lukla Sloped Cliffs!
+ */
+export function getRunwaySurfaceY(
+  rwy: RunwayDef,
+  alongM: number,
+  timeSec: number,
+  weather: WeatherPreset
+): number {
+  if (rwy.style === 'CARRIER') {
+    const mot = getCarrierMotion(timeSec, weather);
+    const offsetFromCenter = alongM - rwy.lengthM * 0.5;
+    return rwy.elevationM + mot.heaveM + offsetFromCenter * Math.sin(mot.pitchRad);
+  }
+  const slope = rwy.slopeDeg ?? 0;
+  if (Math.abs(slope) > 0.01) {
+    return rwy.elevationM + alongM * Math.tan(THREE.MathUtils.degToRad(slope));
+  }
+  return rwy.elevationM;
+}
 
 // RJ-200 Reference Aerodynamic Constants
 const MASS_KG = 24000; // ~24 tons regional twin-jet
@@ -70,7 +106,7 @@ export function isOnAnyRunway(
 ): { onRunway: boolean; rwy: MissionConfig['departure'] | null; alongM: number; crossM: number } {
   for (const rwy of [mission.departure, mission.arrival]) {
     const { alongM, crossM } = getRunwayCoords(x, z, rwy);
-    const padAlong = rwy.style === 'CARRIER' ? 8 : 110;
+    const padAlong = rwy.style === 'CARRIER' ? 8 : rwy.style === 'CLIFF_SLOPE' ? 12 : 110;
     const widthFactor = rwy.style === 'CARRIER' ? 0.56 : 0.62;
     if (alongM >= -padAlong && alongM <= rwy.lengthM + padAlong && Math.abs(crossM) <= rwy.widthM * widthFactor) {
       return { onRunway: true, rwy, alongM, crossM };
@@ -435,29 +471,59 @@ export function stepFlightPhysics(
   const yawDamping = -s.yawRate * (3.4 + controlEff * 2.8);
   const yawAccel = yawTorque * 1.45 + yawDamping;
 
-  // 8. Ground / 3-Point Spring-Damper Landing Gear Physics (Supports 18m Elevated Carrier Deck + Arresting Wires!)
+  // 8. Ground / 3-Point Gear Physics (Pitching Carrier Deck + Catapult + Sloped Lukla Cliff + Cows!)
   const gearHeightM = 2.2;
   const wheelBottomY = s.y - gearHeightM;
   const rwyCheck = isOnAnyRunway(s.x, s.z, mission);
   const onCarrierFootprint = rwyCheck.onRunway && rwyCheck.rwy?.style === 'CARRIER';
-  const groundY = rwyCheck.rwy ? rwyCheck.rwy.elevationM : mission.arrival.style === 'CARRIER' ? -3.0 : 0;
+  const onCliffFootprint = rwyCheck.onRunway && rwyCheck.rwy?.style === 'CLIFF_SLOPE';
+  const surfaceY = rwyCheck.rwy
+    ? getRunwaySurfaceY(rwyCheck.rwy, rwyCheck.alongM, s.flightTimeSec, s.activeWeather)
+    : mission.arrival.style === 'CARRIER'
+      ? -3.0
+      : 0;
+  const groundY = surfaceY;
 
-  // Carrier stern ramp strike check (hitting hull side below the 18m deck!)
-  if (onCarrierFootprint && rwyCheck.rwy && wheelBottomY < rwyCheck.rwy.elevationM - 3.2) {
+  // Lukla Cliff end mountain rock wall collision (when landing uphill into the mountain!)
+  if (onCliffFootprint && rwyCheck.rwy && (rwyCheck.rwy.slopeDeg ?? 0) > 0 && rwyCheck.alongM > rwyCheck.rwy.lengthM - 6) {
+    if (s.groundSpeedKts > 16) {
+      s.crashed = true;
+      s.crashReason = '冲过雪山陡坡尽头，撞上绝壁山墙！(Lukla Wall Impact)';
+      return;
+    }
+  }
+
+  // Carrier stern ramp strike check
+  if (onCarrierFootprint && rwyCheck.rwy && wheelBottomY < surfaceY - 3.4) {
     s.crashed = true;
     s.crashReason = '高度过低，撞上航母舰尾装甲！(Ramp Strike)';
     return;
   }
 
   // Open ocean water splash crash when off carrier deck
-  if (!rwyCheck.onRunway && mission.arrival.style === 'CARRIER' && s.distToDestNm < 4.5 && wheelBottomY <= -2.0) {
+  if (!rwyCheck.onRunway && (mission.arrival.style === 'CARRIER' || mission.departure.style === 'CARRIER') && wheelBottomY <= -2.0) {
     s.crashed = true;
     s.crashReason = '偏离航母甲板坠入大海！(Ocean Splash Down)';
     return;
   }
 
+  // Steam Catapult Launch Assist (3.2G boost along carrier bow!)
+  if (s.catapultState === 'ARMED' && !ctrl.parkingBrake && (ctrl.throttleL > 0.85 || ctrl.throttleR > 0.85)) {
+    s.catapultState = 'FIRING';
+    s.catapultTimerSec = 0;
+    s.pendingGpws.push('CATAPULT');
+  }
+  if (s.catapultState === 'FIRING') {
+    s.catapultTimerSec += dt;
+    // 3.15 G forward steam shuttle thrust until 148 kts or 2.6s!
+    _force.addScaledVector(_fwd, MASS_KG * GRAVITY * 3.15);
+    if (s.iasKts >= 148 || s.catapultTimerSec > 2.6 || !s.onGround) {
+      s.catapultState = 'DONE';
+    }
+  }
+
   const wasOnGround = s.onGround;
-  if (wheelBottomY <= groundY + 0.04) {
+  if (wheelBottomY <= groundY + 0.08) {
     // Check gear-up belly crash!
     if (s.gearPos < 0.75 && s.hasTakenOff && s.groundSpeedKts > 30) {
       s.crashed = true;
@@ -473,8 +539,7 @@ export function stepFlightPhysics(
     // Record touchdown on first contact after being airborne
     if (!wasOnGround && s.hasTakenOff) {
       const tdVsFpm = Math.abs(s.vsFpm);
-      // Carrier naval landings tolerate slightly firmer touchdown (up to 1050 fpm)
-      const crashVsLimit = onCarrierFootprint ? 1050 : 920;
+      const crashVsLimit = onCarrierFootprint ? 1050 : onCliffFootprint ? 1000 : 920;
       if (tdVsFpm > crashVsLimit) {
         s.crashed = true;
         s.crashReason = `接地垂直速度过大 (${Math.round(tdVsFpm)} fpm)，主起落架结构折损！`;
@@ -491,17 +556,16 @@ export function stepFlightPhysics(
         s.touchdownVsFpm = s.vsFpm;
         const destCoord = getRunwayCoords(s.x, s.z, mission.arrival);
         s.touchdownCenterlineM = destCoord.crossM;
-        const aimM = mission.arrival.style === 'CARRIER' ? 115 : 300;
+        const aimM = mission.arrival.style === 'CARRIER' ? 115 : mission.arrival.style === 'CLIFF_SLOPE' ? 140 : 300;
         s.touchdownZoneErrM = destCoord.alongM - aimM;
       }
 
-      // Bounce physics if hard landing (> 520 fpm, damped on carrier if wire caught)
-      if (tdVsFpm > 520 && s.vy < -2.6 && !onCarrierFootprint) {
+      if (tdVsFpm > 520 && s.vy < -2.6 && !onCarrierFootprint && !onCliffFootprint) {
         s.vy = Math.abs(s.vy) * 0.36;
       }
     }
 
-    // Carrier Arresting Wire Hook Catch (Wires #1..#4 at alongM = 30m .. 220m)!
+    // Carrier Arresting Wire Hook Catch (Wires #1..#4 at alongM = 25m .. 225m)!
     if (
       onCarrierFootprint &&
       s.hasTakenOff &&
@@ -514,7 +578,6 @@ export function stepFlightPhysics(
       const wire =
         rwyCheck.alongM < 75 ? 1 : rwyCheck.alongM < 120 ? 2 : rwyCheck.alongM < 165 ? 3 : 4;
       s.arrestingWireCaught = wire;
-      // Pull throttle to idle upon wire trap
       ctrl.throttleL = Math.min(ctrl.throttleL, 0);
       ctrl.throttleR = Math.min(ctrl.throttleR, 0);
     }
@@ -525,14 +588,26 @@ export function stepFlightPhysics(
     const normalForce = Math.max(0, kSpring * compression - cDamper * s.vy);
     _force.y += normalForce;
 
-    // Ground attitude alignment
+    // Sloped runway gravity component along runway heading (+slope = uphill braking, -slope = downhill acceleration!)
+    const slopeDeg = rwyCheck.rwy?.slopeDeg ?? 0;
+    if (Math.abs(slopeDeg) > 0.1 && rwyCheck.rwy) {
+      const hRad = THREE.MathUtils.degToRad(rwyCheck.rwy.headingDeg);
+      const rfx = Math.sin(hRad);
+      const rfz = -Math.cos(hRad);
+      const slopeForce = -MASS_KG * GRAVITY * Math.sin(THREE.MathUtils.degToRad(slopeDeg));
+      _force.x += rfx * slopeForce;
+      _force.z += rfz * slopeForce;
+    }
+
+    // Ground attitude alignment (matches runway slope when resting!)
     s.bankRad *= Math.max(0, 1 - 10 * dt);
     s.rollRate *= Math.max(0, 1 - 14 * dt);
 
-    const minPitch = THREE.MathUtils.degToRad(-0.5);
-    const maxPitch = THREE.MathUtils.degToRad(13.5);
+    const baseSlopeRad = THREE.MathUtils.degToRad(slopeDeg);
+    const minPitch = baseSlopeRad - THREE.MathUtils.degToRad(0.8);
+    const maxPitch = baseSlopeRad + THREE.MathUtils.degToRad(13.5);
     if (s.iasKts < 80) {
-      s.pitchRad *= Math.max(0, 1 - 8 * dt);
+      s.pitchRad += (baseSlopeRad - s.pitchRad) * Math.min(1, 8 * dt);
       s.pitchRate *= Math.max(0, 1 - 10 * dt);
     } else {
       s.pitchRate += pitchAccel * dt;
@@ -553,15 +628,14 @@ export function stepFlightPhysics(
     let brakeCmd = input.brake;
     if (ctrl.parkingBrake) brakeCmd = 1.0;
     else if (s.touchdownRecorded && ctrl.throttleL <= 0.05 && ctrl.throttleR <= 0.05 && s.hydPressurePsi > 1200) {
-      brakeCmd = Math.max(brakeCmd, 0.38);
+      brakeCmd = Math.max(brakeCmd, 0.42);
     }
     const offRunwayDrag = rwyCheck.onRunway ? (isDirt ? 0.055 : 0.018) : 0.14;
     const wetPen = mission.runwayWet || s.activeWeather !== 'CLEAR';
     const brakeCoeff =
-      (offRunwayDrag + brakeCmd * (wetPen ? 0.25 : 0.38)) *
+      (offRunwayDrag + brakeCmd * (wetPen ? 0.25 : 0.40)) *
       (s.hydPressurePsi > 1000 || ctrl.parkingBrake ? 1 : 0.35);
 
-    // Arresting cable applies ~2.25 G crisp hydraulic stopping pull!
     const cableForce = s.arrestingWireCaught > 0 ? MASS_KG * GRAVITY * 2.25 : 0;
     const frictionForce = Math.min(
       Math.abs(vGroundFwd) * MASS_KG * 9,
@@ -574,6 +648,22 @@ export function stepFlightPhysics(
     } else if ((brakeCmd > 0.2 || s.arrestingWireCaught > 0) && Math.abs(totalThrustN) < MASS_KG * GRAVITY * 0.25) {
       s.vx = 0;
       s.vz = 0;
+    }
+
+    // Dynamic obstacle collision on Country Road (Cows crossing at alongM=680m & Tractor at alongM=1020m unless scattered!)
+    if (isDirt && s.hasTakenOff && !s.cowsScattered && s.groundSpeedKts > 22) {
+      const cowCross = Math.sin(s.flightTimeSec * 0.55) * 9.5;
+      const tractorCross = Math.cos(s.flightTimeSec * 0.38) * 10.0;
+      if (Math.abs(rwyCheck.alongM - 680) < 11 && Math.abs(rwyCheck.crossM - cowCross) < 9.5) {
+        s.crashed = true;
+        s.crashReason = '撞飞了横穿土路的黑白奶牛！农场赔偿账单已寄往航司（提示：落地前可低空轰油门驱牛或用 Q/E 绕开！）';
+        return;
+      }
+      if (Math.abs(rwyCheck.alongM - 1020) < 12 && Math.abs(rwyCheck.crossM - tractorCross) < 9.5) {
+        s.crashed = true;
+        s.crashReason = '刮擦了路上的红色拖拉机！乡间小道着陆请注意用 Q/E 方向舵避让农机！';
+        return;
+      }
     }
 
     // Nosewheel steering + rudder steering on ground

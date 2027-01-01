@@ -7,7 +7,7 @@ import {
   MissionConfig,
 } from '../core/types';
 import { FT_TO_M, NM_TO_M } from '../scenarios/missions';
-import { getRunwayCoords, isOnAnyRunway } from '../physics/flightModel';
+import { getRunwayCoords, getRunwaySurfaceY, isOnAnyRunway } from '../physics/flightModel';
 
 function wrapDeg(deg: number): number {
   let d = deg % 360;
@@ -24,12 +24,13 @@ export function createInitialAircraftState(mission: MissionConfig): AircraftStat
   const rz = Math.sin(hRad);
 
   // Hold-short starts slightly right and angled 32° toward runway threshold
-  const alongOffset = mission.startOnHoldShort ? 45 : 70;
+  const alongOffset = dep.style === 'CARRIER' ? 280 : mission.startOnHoldShort ? 45 : 70;
   const crossOffset = mission.startOnHoldShort ? 38 : 0;
   const startHeading = mission.startOnHoldShort ? wrapDeg(dep.headingDeg - 32) : dep.headingDeg;
 
   const startX = dep.x + fx * alongOffset + rx * crossOffset;
   const startZ = dep.z + fz * alongOffset + rz * crossOffset;
+  const startY = getRunwaySurfaceY(dep, alongOffset, 0, mission.weather) + 2.2;
   const hot = !mission.coldStart;
 
   const failures: FailureInstance[] = mission.failures.map((f) => ({
@@ -41,13 +42,13 @@ export function createInitialAircraftState(mission: MissionConfig): AircraftStat
 
   const s: AircraftState = {
     x: startX,
-    y: dep.elevationM + 2.2,
+    y: startY,
     z: startZ,
     vx: 0,
     vy: 0,
     vz: 0,
     headingRad: THREE.MathUtils.degToRad(startHeading),
-    pitchRad: 0,
+    pitchRad: THREE.MathUtils.degToRad(dep.slopeDeg ?? 0),
     bankRad: 0,
     pitchRate: 0,
     rollRate: 0,
@@ -82,6 +83,9 @@ export function createInitialAircraftState(mission: MissionConfig): AircraftStat
     stalling: false,
     overspeed: false,
     arrestingWireCaught: 0,
+    catapultState: dep.style === 'CARRIER' ? 'ARMED' : 'NONE',
+    catapultTimerSec: 0,
+    cowsScattered: false,
     activeWeather: mission.weather,
     lightningFlashIntensity: 0,
     hailIntensity: mission.weather === 'HAIL' ? 1 : 0,
@@ -183,9 +187,14 @@ export function createInitialAircraftState(mission: MissionConfig): AircraftStat
     eicasMessages: [],
     failures,
 
-    atcMessage: hot
-      ? `地面塔台：RJ-200 跑道 ${dep.id} 已就位，松驻车刹车推油门起飞，离场航向 ${dep.headingDeg}°，爬升至 ${mission.cruiseAltFt} ft。`
-      : `地面放行：请切顶板(2)开 MAIN PWR，拨中央台(3)双发启动，放 15° 襟翼与外部灯，完成后滑入跑道 ${dep.id}。`,
+    atcMessage:
+      dep.style === 'CARRIER'
+        ? `航母弹射官：CVN-77 蒸汽弹射梭已锁定！推满油门至 90%+ (R) 后按 P 松刹（或按 K 弹射）瞬间冲出舰首！`
+        : dep.style === 'CLIFF_SLOPE'
+          ? `雪山悬崖起飞：前方为 -8° 下坡悬崖！松刹推满油门冲下悬崖立刻拉起！`
+          : hot
+            ? `地面塔台：RJ-200 跑道 ${dep.id} 已就位，松驻车刹车(P)推油门(R)起飞，离场航向 ${dep.headingDeg}°，爬升至 ${mission.cruiseAltFt} ft。`
+            : `地面放行：请切顶板(2)开 MAIN PWR，拨中央台(3)双发启动，放 15° 襟翼与外部灯，完成后滑入跑道 ${dep.id}。`,
     atcPendingAck: false,
     atcAckDeadlineSec: 0,
     intercomMessage: '',
@@ -226,13 +235,15 @@ export function createFinalApproachState(mission: MissionConfig): AircraftState 
   const hRad = THREE.MathUtils.degToRad(arr.headingDeg);
   const fx = Math.sin(hRad);
   const fz = -Math.cos(hRad);
-  const aimM = arr.style === 'CARRIER' ? 115 : 300;
+  const aimM = arr.style === 'CARRIER' ? 115 : arr.style === 'CLIFF_SLOPE' ? 140 : 300;
   const distM = 3.4 * NM_TO_M; // ~6.3 km out (~90 seconds to touchdown)
   const gsTan = Math.tan(THREE.MathUtils.degToRad(3.0));
+  const slopeBoostM = arr.style === 'CLIFF_SLOPE' ? 20 : 0;
 
   s.x = arr.x + fx * (aimM - distM);
   s.z = arr.z + fz * (aimM - distM);
-  s.y = arr.elevationM + distM * gsTan + 18;
+  s.y = arr.elevationM + slopeBoostM + distM * gsTan + 18;
+  s.catapultState = 'DONE';
 
   const initSpeedMs = 148 * 0.514444;
   s.vx = fx * initSpeedMs;
@@ -398,9 +409,41 @@ export function stepAircraftSystems(
     }
   }
 
-  // ILS Localizer & 3-degree Glideslope relative to arrival runway aiming point (115m on Carrier, 300m on Airport)
+  // Carrier Steam Catapult Intercom reaction
+  if (s.catapultState === 'FIRING' && s.catapultTimerSec < 0.25) {
+    triggerIntercom(s, '客舱尖叫：“哇啊啊啊！！3.2G 蒸汽弹射把我的咖啡直接贴在后舱壁上啦！！”');
+  }
+
+  // Country Road low-pass cow-scattering bonus!
+  if (
+    arr.style === 'COUNTRY_ROAD' &&
+    !s.cowsScattered &&
+    !s.onGround &&
+    s.distToDestNm < 1.3 &&
+    s.aglFt < 260 &&
+    (ctrl.throttleL > 0.62 || ctrl.throttleR > 0.62)
+  ) {
+    s.cowsScattered = true;
+    addFdmEvent(s, 'BONUS', +8, '机智低空轰油门驱散土路奶牛群！清场安全加分 +8');
+    triggerIntercom(s, '乘务长哈哈大笑：“双发涡扇把路上的奶牛全吓跑回麦田了！跑道清空，可以安全降落！”');
+  }
+
+  // Live LSO (Landing Signal Officer) callouts on Carrier short final!
+  if (arr.style === 'CARRIER' && s.phase === 'LANDING' && !s.onGround && s.distToDestNm < 1.6) {
+    if (Math.abs(s.locDevDots) > 1.1) {
+      s.atcMessage = s.locDevDots > 0 ? '航母 LSO 急呼：偏左了！往右修一点对准舰岛左侧甲板！' : '航母 LSO 急呼：太靠右啦！离舰岛远一点往左修！';
+    } else if (s.gsDevDots < -1.0) {
+      s.atcMessage = '航母 LSO：你太高了！收油门往下压，不然要错过拦阻索！';
+    } else if (s.gsDevDots > 1.0) {
+      s.atcMessage = '航母 LSO 警告：高度太低！！立刻加油门拉起来，小心撞舰尾！';
+    } else {
+      s.atcMessage = '航母 LSO：正中下滑道，姿态完美！稳住速度压上甲板挂索！';
+    }
+  }
+
+  // ILS Localizer & 3-degree Glideslope relative to arrival runway aiming point
   const arrCoords = getRunwayCoords(s.x, s.z, arr);
-  const aimPointM = arr.style === 'CARRIER' ? 115 : 300;
+  const aimPointM = arr.style === 'CARRIER' ? 115 : arr.style === 'CLIFF_SLOPE' ? 140 : 300;
   const distBeforeAimM = aimPointM - arrCoords.alongM;
   s.ilsInRange = arr.hasIls && distBeforeAimM > -200 && distBeforeAimM < 12 * NM_TO_M;
 
@@ -509,6 +552,9 @@ export function stepAircraftSystems(
         triggerIntercom(s, `客舱沸腾：“抓到 ${s.arrestingWireCaught} 号拦阻索啦！！安全带差点把我们勒飞，机长太帅了！”`);
       } else if (arr.style === 'COUNTRY_ROAD') {
         triggerIntercom(s, '乘务长探出窗外：“机长你真把喷气客机降在麦田土路上了！旁边奶牛都看傻了！”');
+      } else if (arr.style === 'CLIFF_SLOPE') {
+        addFdmEvent(s, 'BONUS', +12, '征服海拔 420m 雪山悬崖 8° 陡坡跑道（卢卡拉传奇机长）+12');
+        triggerIntercom(s, '客舱爆发雷鸣掌声：“前面就是大雪山绝壁啊！机长这波上坡急刹简直神了！”');
       } else if (arr.style === 'SEA_ISLAND') {
         triggerIntercom(s, '客舱欢呼：“落地旁边就是白沙滩和椰子树！这波海岛直达太丝滑了！”');
       } else if (Math.abs(s.touchdownVsFpm) < 160) {

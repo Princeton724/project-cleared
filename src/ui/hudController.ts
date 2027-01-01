@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { AircraftState, FdmReport, FlightInput, FlightPhase, MissionConfig, WeatherPreset } from '../core/types';
-import { MISSIONS } from '../scenarios/missions';
+import { AircraftState, FdmReport, FlightInput, FlightPhase, MissionConfig, RunwayStyle, WeatherPreset } from '../core/types';
+import { buildCustomSandboxMission, MISSIONS, SandboxOptions } from '../scenarios/missions';
 
 const WEATHER_LABELS: Record<WeatherPreset, string> = {
   CLEAR: '☀️ 晴朗',
@@ -177,6 +177,21 @@ export class HudController {
     document.getElementById('btn-retry')!.addEventListener('click', () => this.callbacks.onRetry());
     this.btnNextMission.addEventListener('click', () => this.callbacks.onNextMission());
     document.getElementById('btn-debrief-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
+
+    const readSandboxOpts = (): SandboxOptions => ({
+      depStyle: (document.getElementById('sb-dep') as HTMLSelectElement).value as RunwayStyle,
+      arrStyle: (document.getElementById('sb-arr') as HTMLSelectElement).value as RunwayStyle,
+      distNm: Number((document.getElementById('sb-dist') as HTMLSelectElement).value),
+      timeOfDay: (document.getElementById('sb-time') as HTMLSelectElement).value as SandboxOptions['timeOfDay'],
+      weather: (document.getElementById('sb-weather') as HTMLSelectElement).value as WeatherPreset,
+      failureMode: (document.getElementById('sb-fail') as HTMLSelectElement).value as SandboxOptions['failureMode'],
+    });
+    document.getElementById('btn-launch-sandbox')!.addEventListener('click', () => {
+      this.callbacks.onSelectMission(buildCustomSandboxMission(readSandboxOpts()), false);
+    });
+    document.getElementById('btn-launch-sandbox-final')!.addEventListener('click', () => {
+      this.callbacks.onSelectMission(buildCustomSandboxMission(readSandboxOpts()), true);
+    });
   }
 
   public showMenu(): void {
@@ -419,27 +434,32 @@ export class HudController {
       );
       steps.push(makeStep('放起飞襟翼 15° (按 ]) + 外部灯', `${[0, 15, 30][ctrl.flapDetent]}°`, flapOk ? 'done' : engOk ? 'active' : 'todo'));
     } else if (s.phase === 'LINEUP' || s.phase === 'TAKEOFF') {
-      const brkOff = !ctrl.parkingBrake;
-      const thrReady = avgThrPct >= 85;
-      const vrReached = s.iasKts >= 125;
-      steps.push(makeStep('松开驻车刹车 (按 P 键)', brkOff ? '已松开' : '已锁死!', brkOff ? 'done' : 'active'));
-      steps.push(
-        makeStep(
-          '长按 R 推油门至 90%+',
-          `${Math.max(0, avgThrPct)}%`,
-          thrReady ? 'done' : brkOff ? 'active' : 'todo',
-          Math.max(0, avgThrPct)
-        )
-      );
-      steps.push(
-        makeStep(
-          '加速至 128 kt 轻按 S 抬头',
-          `${Math.round(s.iasKts)} / 128 kt`,
-          s.hasTakenOff ? 'done' : thrReady ? 'active' : 'todo',
-          (s.iasKts / 128) * 100
-        )
-      );
-      steps.push(makeStep('按 5 可切外部 3D 看起飞姿态', ctrl.extLights ? '灯 ON' : '未开灯(2)', ctrl.extLights ? 'done' : 'todo'));
+      if (s.catapultState === 'ARMED' || s.catapultState === 'FIRING') {
+        steps.push(makeStep('航母蒸汽弹射：长按 R 推满油门', `${Math.max(0, avgThrPct)}%`, avgThrPct >= 88 ? 'done' : 'active', Math.max(0, avgThrPct)));
+        steps.push(makeStep('按 K 键（或 P 松刹）点火 3.2G 弹射！', s.catapultState === 'FIRING' ? '🔥 弹射加速中!' : '已锁定待发射', s.catapultState === 'FIRING' ? 'done' : 'active'));
+        steps.push(makeStep('冲出舰首轻按 S 拉起爬升', `${Math.round(s.iasKts)} kt`, s.hasTakenOff ? 'done' : 'todo', (s.iasKts / 145) * 100));
+      } else {
+        const brkOff = !ctrl.parkingBrake;
+        const thrReady = avgThrPct >= 85;
+        steps.push(makeStep('松开驻车刹车 (按 P 键)', brkOff ? '已松开' : '已锁死!', brkOff ? 'done' : 'active'));
+        steps.push(
+          makeStep(
+            '长按 R 推油门至 90%+',
+            `${Math.max(0, avgThrPct)}%`,
+            thrReady ? 'done' : brkOff ? 'active' : 'todo',
+            Math.max(0, avgThrPct)
+          )
+        );
+        steps.push(
+          makeStep(
+            mission.departure.style === 'CLIFF_SLOPE' ? '冲下 -8° 悬崖拉起机头 (S)' : '加速至 128 kt 轻按 S 抬头',
+            `${Math.round(s.iasKts)} / 128 kt`,
+            s.hasTakenOff ? 'done' : thrReady ? 'active' : 'todo',
+            (s.iasKts / 128) * 100
+          )
+        );
+        steps.push(makeStep('按 5 可切外部 3D 看起飞姿态', ctrl.extLights ? '灯 ON' : '未开灯(2)', ctrl.extLights ? 'done' : 'todo'));
+      }
     } else if (s.phase === 'CLIMB') {
       const gearUp = s.gearPos < 0.1;
       const flapsUp = ctrl.flapDetent === 0;
@@ -467,18 +487,27 @@ export class HudController {
       const flapOk = ctrl.flapDetent === 2;
       const isCarrier = mission.arrival.style === 'CARRIER';
       const isDirt = mission.arrival.style === 'COUNTRY_ROAD';
+      const isCliff = mission.arrival.style === 'CLIFF_SLOPE';
       steps.push(makeStep('放起落架确认三绿灯 (按 G)', gearOk ? '3 GREEN' : s.gearJammed ? '卡阻!' : '未放!', gearOk ? 'done' : 'active'));
       steps.push(makeStep('放满着陆襟翼 30° (按 ])', `${Math.round(s.flapDeg)}°`, flapOk ? 'done' : gearOk ? 'active' : 'todo'));
       steps.push(
         makeStep(
-          isCarrier ? '对准舰岛左侧甲板拦阻索 (132 kt)' : isDirt ? '严控中线对准窄土路 (130 kt)' : '五边控速 ~132 kt 对准跑道',
+          isCarrier
+            ? '对准摇晃航母甲板拦阻索 (132 kt)'
+            : isCliff
+              ? '对准雪山 +8° 悬崖上坡 (130 kt)'
+              : isDirt
+                ? s.cowsScattered
+                  ? '奶牛已散！稳住窄土路降落'
+                  : '⚠️ 路上有奶牛/拖拉机！可低空轰油门驱散'
+                : '五边控速 ~132 kt 对准跑道',
           `${Math.round(s.iasKts)} kt`,
           Math.abs(s.iasKts - 132) < 16 ? 'done' : 'active'
         )
       );
       steps.push(
         makeStep(
-          isCarrier ? '看左侧助降灯，压上甲板挂索！' : '50ft 轻拉 S 拉平 + 收油门(F)',
+          isCarrier ? '听 LSO 播报压上甲板挂索！' : isCliff ? '接地立刻满反推+刹车防撞山墙！' : '50ft 轻拉 S 拉平 + 收油门(F)',
           `离地 ${Math.round(s.aglFt)} ft`,
           s.aglFt < 120 ? 'active' : 'todo'
         )

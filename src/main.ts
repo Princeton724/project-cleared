@@ -145,6 +145,14 @@ class FlightGameApp {
           this.sound.playClick(460, 0.05);
         }
       },
+      onTriggerCatapult: () => {
+        if (this.inFlight && this.state.catapultState === 'ARMED') {
+          this.state.controls.throttleL = 1.0;
+          this.state.controls.throttleR = 1.0;
+          this.state.controls.parkingBrake = false;
+          this.sound.playClick(920, 0.05);
+        }
+      },
       onFlapStep: (dir) => {
         if (!this.inFlight || this.paused) return;
         const next = THREE.MathUtils.clamp(this.state.controls.flapDetent + dir, 0, 2) as 0 | 1 | 2;

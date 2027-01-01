@@ -41,10 +41,11 @@ export class ApproachGuides {
     const hRad = THREE.MathUtils.degToRad(arr.headingDeg);
     const fx = Math.sin(hRad);
     const fz = -Math.cos(hRad);
-    const aimM = arr.style === 'CARRIER' ? 115 : 300;
+    const aimM = arr.style === 'CARRIER' ? 115 : arr.style === 'CLIFF_SLOPE' ? 140 : 300;
+    const slopeBoostM = arr.style === 'CLIFF_SLOPE' ? 20 : 0;
     const aimX = arr.x + fx * aimM;
     const aimZ = arr.z + fz * aimM;
-    this.aimWorldPos.set(aimX, arr.elevationM + 12, aimZ);
+    this.aimWorldPos.set(aimX, arr.elevationM + slopeBoostM + 12, aimZ);
 
     // Build 9 luminous 3D rectangular approach gates from 6800m (3.7 NM) down to 550m before aiming point
     const distancesM = [6800, 5800, 4800, 3900, 3100, 2400, 1750, 1150, 620];
@@ -53,7 +54,7 @@ export class ApproachGuides {
     for (const d of distancesM) {
       const gx = aimX - fx * d;
       const gz = aimZ - fz * d;
-      const gy = arr.elevationM + d * gsTan + 16;
+      const gy = arr.elevationM + slopeBoostM + d * gsTan + 16;
 
       // Scale gate width tighter as you approach the threshold for crisp visual funneling
       const hw = THREE.MathUtils.lerp(24, 95, d / 6800);
@@ -94,7 +95,7 @@ export class ApproachGuides {
 
     const arr = mission.arrival;
     const coords = getRunwayCoords(s.x, s.z, arr);
-    const aimM = arr.style === 'CARRIER' ? 115 : 300;
+    const aimM = arr.style === 'CARRIER' ? 115 : arr.style === 'CLIFF_SLOPE' ? 140 : 300;
     const curDistBeforeAim = aimM - coords.alongM;
 
     // Highlight next upcoming gate in bright emerald green; hide passed gates cleanly

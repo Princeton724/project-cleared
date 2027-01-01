@@ -1,6 +1,6 @@
 export type MainPwrMode = 'OFF' | 'ON' | 'APU';
 export type SpeedbrakeMode = 'RET' | 'ARMED' | 'FULL';
-export type RunwayStyle = 'AIRPORT' | 'CARRIER' | 'COUNTRY_ROAD' | 'SEA_ISLAND';
+export type RunwayStyle = 'AIRPORT' | 'CARRIER' | 'COUNTRY_ROAD' | 'SEA_ISLAND' | 'CLIFF_SLOPE';
 export type WeatherPreset = 'CLEAR' | 'RAIN' | 'STORM' | 'HAIL';
 export type FlightPhase =
   | 'PREFLIGHT'
@@ -43,6 +43,8 @@ export interface RunwayDef {
   hasIls: boolean;
   /** Visual & physical runway style */
   style: RunwayStyle;
+  /** Optional runway longitudinal slope in degrees (+ uphill, - downhill along heading) */
+  slopeDeg?: number;
 }
 
 export interface WaypointDef {
@@ -244,6 +246,9 @@ export interface AircraftState {
   stalling: boolean;
   overspeed: boolean;
   arrestingWireCaught: number; // 0 = none, 1..4 = wire number caught on carrier!
+  catapultState: 'NONE' | 'ARMED' | 'FIRING' | 'DONE';
+  catapultTimerSec: number;
+  cowsScattered: boolean;
   activeWeather: WeatherPreset;
   lightningFlashIntensity: number; // 0..1 screen/cockpit flash
   hailIntensity: number; // 0..1 active hail hammering intensity

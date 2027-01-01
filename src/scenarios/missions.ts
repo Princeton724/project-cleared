@@ -1,4 +1,4 @@
-import { MissionConfig } from '../core/types';
+import { FailureType, MissionConfig, RunwayDef, RunwayStyle, WeatherPreset } from '../core/types';
 
 export const NM_TO_M = 1852;
 export const FT_TO_M = 0.3048;
@@ -393,4 +393,187 @@ export const MISSIONS: MissionConfig[] = [
       { type: 'WINDSHEAR', triggerPhase: 'APPROACH', triggerDistNm: 17.8, precursorSec: 4 },
     ],
   },
+  {
+    id: 8,
+    code: 'LV.8 // CATAPULT-TO-LUKLA',
+    title: 'Lv.8 航母蒸汽弹射 → 雪山悬崖陡坡',
+    difficulty: '极限娱乐',
+    subtitle: '10 NM · CVN-77 蒸汽弹射起飞 · 8° 卢卡拉雪山悬崖上坡降落',
+    description:
+      '最疯狂的组合！先在海浪摇晃的航母甲板推满油门、按 K/P 触发 3.2G 蒸汽弹射冲上蓝天；随后直扑海拔 420m 的雪山悬崖 8° 陡上坡跑道——尽头就是绝壁山墙，只有一次机会借陡坡急停！',
+    coldStart: false,
+    startOnHoldShort: false,
+    timeOfDay: 'DAY',
+    visibilityM: 22000,
+    cloudCeilingFt: 9500,
+    oatGroundC: -1,
+    windDirDeg: 135,
+    windSpeedKts: 12,
+    windGustKts: 5,
+    runwayWet: false,
+    weather: 'CLEAR',
+    cruiseAltFt: 4500,
+    departure: {
+      id: '77',
+      name: 'CVN-77 蒸汽弹射甲板',
+      x: 0,
+      z: 0,
+      elevationM: 18,
+      headingDeg: 90,
+      lengthM: 520,
+      widthM: 56,
+      hasIls: false,
+      style: 'CARRIER',
+    },
+    arrival: {
+      id: '09',
+      name: '雪山悬崖 8° 陡坡 (卢卡拉)',
+      x: 10.5 * NM_TO_M,
+      z: 0.4 * NM_TO_M,
+      elevationM: 420,
+      headingDeg: 90,
+      lengthM: 760,
+      widthM: 34,
+      hasIls: true,
+      style: 'CLIFF_SLOPE',
+      slopeDeg: 8.0,
+    },
+    waypoints: [
+      { name: 'CATAP', x: 3.5 * NM_TO_M, z: 0.1 * NM_TO_M, targetAltFt: 4200 },
+      { name: 'CLIFF', x: 7.0 * NM_TO_M, z: 0.4 * NM_TO_M, targetAltFt: 2600 },
+      { name: 'LUKLA', x: 10.5 * NM_TO_M, z: 0.4 * NM_TO_M, targetAltFt: 1500 },
+    ],
+    storms: [],
+    failures: [],
+  },
 ];
+
+export interface SandboxOptions {
+  depStyle: RunwayStyle;
+  arrStyle: RunwayStyle;
+  distNm: number;
+  timeOfDay: 'DAY' | 'DUSK' | 'NIGHT';
+  weather: WeatherPreset;
+  failureMode: 'NONE' | 'ENG2_FIRE' | 'ICE_HYD';
+}
+
+function makeSandboxRunway(style: RunwayStyle, x: number, z: number, isDep: boolean): RunwayDef {
+  if (style === 'CARRIER') {
+    return {
+      id: '77',
+      name: isDep ? 'CVN-77 弹射起飞甲板' : 'CVN-77 航母着舰甲板',
+      x,
+      z,
+      elevationM: 18,
+      headingDeg: 90,
+      lengthM: 520,
+      widthM: 56,
+      hasIls: true,
+      style: 'CARRIER',
+    };
+  }
+  if (style === 'CLIFF_SLOPE') {
+    return {
+      id: '09',
+      name: isDep ? '雪山悬崖 -8° 下坡冲崖' : '雪山悬崖 +8° 陡坡着陆',
+      x,
+      z,
+      elevationM: isDep ? 510 : 420,
+      headingDeg: 90,
+      lengthM: 760,
+      widthM: 34,
+      hasIls: true,
+      style: 'CLIFF_SLOPE',
+      slopeDeg: isDep ? -8.0 : 8.0,
+    };
+  }
+  if (style === 'COUNTRY_ROAD') {
+    return {
+      id: '09',
+      name: '乡间麦田奶牛土路',
+      x,
+      z,
+      elevationM: 0,
+      headingDeg: 90,
+      lengthM: 1800,
+      widthM: 26,
+      hasIls: true,
+      style: 'COUNTRY_ROAD',
+    };
+  }
+  if (style === 'SEA_ISLAND') {
+    return {
+      id: '09',
+      name: '热带珊瑚环礁海岛',
+      x,
+      z,
+      elevationM: 0,
+      headingDeg: 90,
+      lengthM: 1650,
+      widthM: 38,
+      hasIls: true,
+      style: 'SEA_ISLAND',
+    };
+  }
+  return {
+    id: '09',
+    name: isDep ? '国际起飞机场 09' : '国际降落机场 09',
+    x,
+    z,
+    elevationM: 0,
+    headingDeg: 90,
+    lengthM: 2900,
+    widthM: 48,
+    hasIls: true,
+    style: 'AIRPORT',
+  };
+}
+
+export function buildCustomSandboxMission(opts: SandboxOptions): MissionConfig {
+  const distM = opts.distNm * NM_TO_M;
+  const dep = makeSandboxRunway(opts.depStyle, 0, 0, true);
+  const arr = makeSandboxRunway(opts.arrStyle, distM, 0, false);
+
+  const failures: MissionConfig['failures'] = [];
+  if (opts.failureMode === 'ENG2_FIRE') {
+    failures.push({ type: 'ENG2_FIRE' as FailureType, triggerPhase: 'CRUISE', triggerDistNm: opts.distNm * 0.35, precursorSec: 10 });
+  } else if (opts.failureMode === 'ICE_HYD') {
+    failures.push({ type: 'PITOT_ICE' as FailureType, triggerPhase: 'CRUISE', triggerDistNm: opts.distNm * 0.3, precursorSec: 9 });
+    failures.push({ type: 'HYD_LOSS' as FailureType, triggerPhase: 'DESCENT', triggerDistNm: opts.distNm * 0.55, precursorSec: 8 });
+  }
+
+  const cruiseAltFt = Math.max(3800, Math.round((Math.max(dep.elevationM, arr.elevationM) * M_TO_FT + 2600) / 500) * 500);
+
+  return {
+    id: 99,
+    code: 'SANDBOX // CUSTOM',
+    title: `自由沙盒：${dep.name} → ${arr.name}`,
+    difficulty: '自由定制',
+    subtitle: `${opts.distNm} NM · ${opts.timeOfDay} · ${opts.weather}`,
+    description: '自由组合起降跑道、天气与特情，享受纯粹的 3D 客机娱乐挑战！',
+    coldStart: false,
+    startOnHoldShort: false,
+    timeOfDay: opts.timeOfDay,
+    visibilityM: opts.weather === 'HAIL' ? 6500 : opts.weather === 'STORM' ? 9500 : opts.timeOfDay === 'NIGHT' ? 12000 : 28000,
+    cloudCeilingFt: opts.weather === 'CLEAR' ? 10000 : 4200,
+    oatGroundC: opts.weather === 'HAIL' || opts.arrStyle === 'CLIFF_SLOPE' ? 0 : 18,
+    windDirDeg: 145,
+    windSpeedKts: opts.weather === 'STORM' || opts.weather === 'HAIL' ? 16 : 7,
+    windGustKts: opts.weather === 'STORM' || opts.weather === 'HAIL' ? 6 : 2,
+    runwayWet: opts.weather !== 'CLEAR',
+    weather: opts.weather,
+    cruiseAltFt,
+    departure: dep,
+    arrival: arr,
+    waypoints: [
+      { name: 'MIDPT', x: distM * 0.45, z: 0, targetAltFt: cruiseAltFt },
+      { name: 'FINAL', x: Math.max(distM * 0.55, distM - 3.8 * NM_TO_M), z: 0, targetAltFt: Math.round(arr.elevationM * M_TO_FT + 1500) },
+      { name: 'DEST', x: distM, z: 0, targetAltFt: Math.round(arr.elevationM * M_TO_FT + 80) },
+    ],
+    storms:
+      opts.weather === 'STORM' || opts.weather === 'HAIL'
+        ? [{ x: distM * 0.48, z: 2200, radiusM: 2800, intensity: 0.85 }]
+        : [],
+    failures,
+  };
+}

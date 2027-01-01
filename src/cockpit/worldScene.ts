@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AircraftState, MissionConfig, RunwayDef } from '../core/types';
 import { FT_TO_M } from '../scenarios/missions';
+import { getCarrierMotion } from '../physics/flightModel';
 import {
   createCarrierDeckTexture,
   createCountryRoadTexture,
@@ -24,6 +25,9 @@ export class WorldScene {
   private cloudTex: THREE.CanvasTexture;
   private sunDir = new THREE.Vector3(0.5, 0.5, -0.6).normalize();
   private spinningProps: THREE.Object3D[] = [];
+  private carrierShipGroups: Array<{ group: THREE.Group; baseY: number }> = [];
+  private cowObstacleGroup: THREE.Group | null = null;
+  private tractorObstacleGroup: THREE.Group | null = null;
 
   constructor(
     private scene: THREE.Scene,
@@ -62,6 +66,9 @@ export class WorldScene {
     this.papiLights = [];
     this.stormFlashLight = null;
     this.spinningProps = [];
+    this.carrierShipGroups = [];
+    this.cowObstacleGroup = null;
+    this.tractorObstacleGroup = null;
 
     // 1. Atmospheric Sky Dome + PMREM Environment Lighting + Fog
     const atmo = this.sky.applyMission(mission);
@@ -94,16 +101,16 @@ export class WorldScene {
     ocean.receiveShadow = true;
     this.group.add(ocean);
 
-    // 3. Procedural Terrain matching each runway's style (Skip island under open-ocean CARRIER!)
+    // 3. Procedural Terrain matching each runway's style (Skip island under open-ocean CARRIER & sheer CLIFF_SLOPE!)
     if (mission.departure.style === 'SEA_ISLAND') {
       this.buildCoralAtollIsland(mission.departure, mission.timeOfDay);
-    } else if (mission.departure.style !== 'CARRIER') {
+    } else if (mission.departure.style !== 'CARRIER' && mission.departure.style !== 'CLIFF_SLOPE') {
       this.buildProceduralIsland(mission.departure, mission.timeOfDay, 11);
     }
 
     if (mission.arrival.style === 'SEA_ISLAND') {
       this.buildCoralAtollIsland(mission.arrival, mission.timeOfDay);
-    } else if (mission.arrival.style !== 'CARRIER') {
+    } else if (mission.arrival.style !== 'CARRIER' && mission.arrival.style !== 'CLIFF_SLOPE') {
       this.buildProceduralIsland(mission.arrival, mission.timeOfDay, 47);
     }
 
@@ -270,6 +277,8 @@ export class WorldScene {
   private buildStyledRunway(rwy: RunwayDef, isArrival: boolean, mission: MissionConfig): void {
     if (rwy.style === 'CARRIER') {
       this.buildAircraftCarrier(rwy, isArrival, mission);
+    } else if (rwy.style === 'CLIFF_SLOPE') {
+      this.buildLuklaCliffRunway(rwy, isArrival, mission);
     } else if (rwy.style === 'COUNTRY_ROAD') {
       this.buildCountryRoadComplex(rwy, isArrival, mission);
     } else if (rwy.style === 'SEA_ISLAND') {
@@ -277,6 +286,90 @@ export class WorldScene {
     } else {
       this.buildRunwayComplex(rwy, isArrival, mission);
     }
+  }
+
+  /**
+   * Himalayan Lukla-Style 8-Degree Steep Sloped Mountain Cliff Airport!
+   * Sheer 420m drop-off at threshold + tilted asphalt ramp + towering snow granite wall at far end!
+   */
+  private buildLuklaCliffRunway(rwy: RunwayDef, isArrival: boolean, mission: MissionConfig): void {
+    const grp = new THREE.Group();
+    grp.position.set(rwy.x, rwy.elevationM, rwy.z);
+    grp.rotation.y = -THREE.MathUtils.degToRad(rwy.headingDeg);
+
+    const slopeDeg = rwy.slopeDeg ?? 8.0;
+    const slopeRad = THREE.MathUtils.degToRad(slopeDeg);
+    const nightMul = mission.timeOfDay === 'NIGHT' ? 0.35 : mission.timeOfDay === 'DUSK' ? 0.78 : 1.0;
+
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x525b66).multiplyScalar(nightMul),
+      roughness: 0.92,
+    });
+    const snowMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xeef4fa).multiplyScalar(nightMul),
+      roughness: 0.75,
+    });
+
+    const endRise = Math.tan(slopeRad) * rwy.lengthM;
+    const cliffBody = new THREE.Mesh(new THREE.BoxGeometry(360, rwy.elevationM + 260, rwy.lengthM + 240), rockMat);
+    cliffBody.position.set(0, -(rwy.elevationM + 260) * 0.5 + endRise * 0.5 - 2, -rwy.lengthM * 0.5 - 115);
+    cliffBody.rotation.x = slopeRad;
+    cliffBody.receiveShadow = true;
+    grp.add(cliffBody);
+
+    const wallZ = slopeDeg > 0 ? -rwy.lengthM - 150 : 220;
+    const wallY = slopeDeg > 0 ? endRise + 220 : 240;
+    const wallPeak = new THREE.Mesh(new THREE.ConeGeometry(420, 620, 7), snowMat);
+    wallPeak.position.set(0, wallY, wallZ);
+    grp.add(wallPeak);
+
+    for (const side of [-1, 1]) {
+      for (let k = 0; k < 3; k++) {
+        const pk = new THREE.Mesh(new THREE.ConeGeometry(280 + k * 70, 520 + k * 140, 6), k % 2 === 0 ? snowMat : rockMat);
+        pk.position.set(side * (340 + k * 140), 120 + k * 90, -k * 380 - 150);
+        grp.add(pk);
+      }
+    }
+
+    const slopeLen = rwy.lengthM / Math.cos(slopeRad);
+    const rwyTex = createRunwayTexture(rwy.id, mission.runwayWet);
+    const surface = new THREE.Mesh(
+      new THREE.PlaneGeometry(rwy.widthM, slopeLen),
+      new THREE.MeshStandardMaterial({ map: rwyTex, roughness: 0.85 })
+    );
+    surface.rotation.x = -Math.PI / 2 + slopeRad;
+    surface.position.set(0, endRise * 0.5 + 0.08, -rwy.lengthM * 0.5);
+    surface.receiveShadow = true;
+    grp.add(surface);
+
+    const beaconMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.5, 1.8, 0.35), toneMapped: false });
+    const redMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 0.2, 0.2), toneMapped: false });
+    const bulbGeo = new THREE.SphereGeometry(1.05, 6, 6);
+    for (let d = 0; d <= rwy.lengthM; d += 65) {
+      const ly = Math.tan(slopeRad) * d + 0.9;
+      const bL = new THREE.Mesh(bulbGeo, d > rwy.lengthM - 150 ? redMat : beaconMat);
+      bL.position.set(-rwy.widthM * 0.56, ly, -d);
+      const bR = new THREE.Mesh(bulbGeo, d > rwy.lengthM - 150 ? redMat : beaconMat);
+      bR.position.set(rwy.widthM * 0.56, ly, -d);
+      grp.add(bL, bR);
+    }
+
+    const chalet = new THREE.Mesh(new THREE.BoxGeometry(24, 10, 32), new THREE.MeshStandardMaterial({ color: 0x7c2d12 }));
+    chalet.position.set(-54, endRise * 0.65 + 5, -rwy.lengthM * 0.65);
+    grp.add(chalet);
+
+    if (isArrival) {
+      const papiGeo = new THREE.SphereGeometry(1.35, 8, 8);
+      for (let i = 0; i < 4; i++) {
+        const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 2.2, 2.2), toneMapped: false });
+        this.papiLights.push(mat);
+        const unit = new THREE.Mesh(papiGeo, mat);
+        unit.position.set(-rwy.widthM * 0.72 - i * 6, Math.tan(slopeRad) * 140 + 1.5, -140);
+        grp.add(unit);
+      }
+    }
+
+    this.group.add(grp);
   }
 
   /**
@@ -504,6 +597,40 @@ export class WorldScene {
         unit.position.set(-rwy.widthM * 0.9 - i * 6, 1.2, -260);
         grp.add(unit);
       }
+
+      // Dynamic Fun Obstacles: Black-and-white Cows crossing at alongM=680m & Red Farm Tractor at alongM=1020m!
+      const cows = new THREE.Group();
+      cows.position.set(0, 0, -680);
+      const cowWhite = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.85 });
+      const cowSpot = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.9 });
+      for (let c = 0; c < 3; c++) {
+        const cow = new THREE.Group();
+        cow.position.set((c - 1) * 4.2, 0, (c % 2) * 2.5);
+        const torso = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.5, 1.3), cowWhite);
+        torso.position.y = 1.5;
+        const spot = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.1, 1.35), cowSpot);
+        spot.position.set(0.3, 1.6, 0);
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.85, 0.85), cowSpot);
+        head.position.set(1.6, 1.95, 0);
+        cow.add(torso, spot, head);
+        cows.add(cow);
+      }
+      this.cowObstacleGroup = cows;
+      grp.add(cows);
+
+      const tractor = new THREE.Group();
+      tractor.position.set(0, 0, -1020);
+      const tBody = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.0, 2.2), new THREE.MeshStandardMaterial({ color: 0xdc2626 }));
+      tBody.position.y = 1.8;
+      const tCab = new THREE.Mesh(new THREE.BoxGeometry(2.0, 1.8, 2.0), new THREE.MeshStandardMaterial({ color: 0x1e293b }));
+      tCab.position.set(-0.6, 3.2, 0);
+      const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111827 });
+      const bigW = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 2.5, 12), wheelMat);
+      bigW.rotation.x = Math.PI / 2;
+      bigW.position.set(-1.1, 1.1, 0);
+      tractor.add(tBody, tCab, bigW);
+      this.tractorObstacleGroup = tractor;
+      grp.add(tractor);
     }
 
     this.group.add(grp);
@@ -686,7 +813,39 @@ export class WorldScene {
     wake.position.set(2, -2.85, 480);
     grp.add(wake);
 
-    this.group.add(grp);
+    // Pivot carrier ship group around longitudinal midpoint so swell pitching matches physics!
+    const pivot = new THREE.Group();
+    const hRad = THREE.MathUtils.degToRad(rwy.headingDeg);
+    pivot.position.set(
+      rwy.x + Math.sin(hRad) * rwy.lengthM * 0.5,
+      0,
+      rwy.z - Math.cos(hRad) * rwy.lengthM * 0.5
+    );
+    pivot.rotation.y = -hRad;
+    grp.position.set(0, 0, rwy.lengthM * 0.5);
+    grp.rotation.y = 0;
+    pivot.add(grp);
+
+    // Escort Naval Destroyer steaming 260m to Port side!
+    const ddg = new THREE.Group();
+    ddg.position.set(-260, 0, -40);
+    const dHull = new THREE.Mesh(new THREE.BoxGeometry(18, 9, 155), hullGray);
+    dHull.position.y = 2.5;
+    const dSuper = new THREE.Mesh(new THREE.BoxGeometry(12, 13, 46), hullGray);
+    dSuper.position.set(0, 11, -10);
+    const dMast = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 1.2, 18, 6), darkSteel);
+    dMast.position.set(0, 24, -14);
+    const dWake = new THREE.Mesh(
+      new THREE.PlaneGeometry(28, 420),
+      new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(wakeCanvas), transparent: true, depthWrite: false })
+    );
+    dWake.rotation.x = -Math.PI / 2;
+    dWake.position.set(0, -2.7, 260);
+    ddg.add(dHull, dSuper, dMast, dWake);
+    pivot.add(ddg);
+
+    this.carrierShipGroups.push({ group: pivot, baseY: 0 });
+    this.group.add(pivot);
   }
 
   private buildRunwayComplex(rwy: RunwayDef, isArrival: boolean, mission: MissionConfig): void {
@@ -932,6 +1091,32 @@ export class WorldScene {
     for (const prop of this.spinningProps) {
       if (prop.position.y > 35) prop.rotation.y += dt * 1.4; // Carrier radar
       else prop.rotation.z -= dt * 1.6; // Farm windmill
+    }
+
+    // Animate Ocean Swell Pitching & Heaving on Carrier Decks!
+    if (this.carrierShipGroups.length > 0) {
+      const mot = getCarrierMotion(s.flightTimeSec, s.activeWeather);
+      for (const c of this.carrierShipGroups) {
+        c.group.position.y = c.baseY + mot.heaveM;
+        c.group.rotation.x = -mot.pitchRad;
+        c.group.rotation.z = mot.rollRad;
+      }
+    }
+
+    // Animate Country Road Cows & Tractor!
+    if (this.cowObstacleGroup) {
+      if (s.cowsScattered) {
+        this.cowObstacleGroup.position.x += (44 - this.cowObstacleGroup.position.x) * Math.min(1, dt * 2.2);
+      } else {
+        this.cowObstacleGroup.position.x = Math.sin(s.flightTimeSec * 0.55) * 9.5;
+      }
+    }
+    if (this.tractorObstacleGroup) {
+      if (s.cowsScattered) {
+        this.tractorObstacleGroup.position.x += (-36 - this.tractorObstacleGroup.position.x) * Math.min(1, dt * 1.4);
+      } else {
+        this.tractorObstacleGroup.position.x = Math.cos(s.flightTimeSec * 0.38) * 10.0;
+      }
     }
 
     // Update HDR 4-light PAPI glideslope colors

@@ -151,11 +151,66 @@
       <div id="menu-overlay" class="overlay">
         <div class="menu-card">
           <div class="menu-header">
-            <div class="logo-badge">RJ-200 SIMULATOR // v1.1-UX 流畅操作版</div>
-            <h1>临界航班 <span>Project Cleared · UX Edition</span></h1>
+            <div class="logo-badge">RJ-200 SIMULATOR // v1.2 终极合体版 (UX + Fun & Sandbox)</div>
+            <h1>临界航班 <span>Project Cleared · v1.2</span></h1>
             <p class="subtitle">
-              新增：五边 3.4 NM 一键直飞/重试 · 巡航 2x/4x 智能快进 · 3D 空中进近引导框 · Esc 暂停与全快捷键补齐
+              航母 3.2G 蒸汽弹射 & 摇晃甲板 · 雪山 8° 陡坡 · 乡间奶牛土路 · 自由沙盒 · 五边 3.4 NM 一键重试 · 巡航快进 · 3D 进近引导框
             </p>
+          </div>
+
+          <!-- Custom Flight Sandbox Generator -->
+          <div class="sandbox-box">
+            <div class="sandbox-title">🛠️ 自由折腾沙盒生成器（任选起降地形 × 天气 × 特情，3 分钟开爽！）</div>
+            <div class="sandbox-controls">
+              <label>起飞地点
+                <select id="sb-dep">
+                  <option value="CARRIER" selected>⚓ 航母蒸汽弹射甲板</option>
+                  <option value="CLIFF_SLOPE">🏔️ 雪山悬崖 -8° 下坡冲崖</option>
+                  <option value="SEA_ISLAND">🏝️ 热带珊瑚小岛</option>
+                  <option value="AIRPORT">🛫 标准民航机场</option>
+                </select>
+              </label>
+              <label>降落目标
+                <select id="sb-arr">
+                  <option value="CLIFF_SLOPE" selected>🏔️ 雪山悬崖 +8° 陡坡</option>
+                  <option value="CARRIER">⚓ 摇晃航母拦阻索</option>
+                  <option value="COUNTRY_ROAD">🐄 乡间奶牛土路</option>
+                  <option value="SEA_ISLAND">🏝️ 热带珊瑚小岛</option>
+                  <option value="AIRPORT">🛬 标准民航机场</option>
+                </select>
+              </label>
+              <label>航程
+                <select id="sb-dist">
+                  <option value="7" selected>7 NM (3分钟爽局)</option>
+                  <option value="12">12 NM (标准)</option>
+                  <option value="18">18 NM (完整)</option>
+                </select>
+              </label>
+              <label>时间
+                <select id="sb-time">
+                  <option value="DAY" selected>☀️ 昼间</option>
+                  <option value="DUSK">🌅 黄昏晚霞</option>
+                  <option value="NIGHT">🌙 夜间星空</option>
+                </select>
+              </label>
+              <label>天气
+                <select id="sb-weather">
+                  <option value="CLEAR">☀️ 晴朗</option>
+                  <option value="RAIN">🌧️ 暴雨</option>
+                  <option value="STORM" selected>⚡ 雷暴闪电</option>
+                  <option value="HAIL">🧊 暴风冰雹</option>
+                </select>
+              </label>
+              <label>特情
+                <select id="sb-fail">
+                  <option value="NONE" selected>无故障</option>
+                  <option value="ENG2_FIRE">🔥 单发火警</option>
+                  <option value="ICE_HYD">❄️ 结冰+卡轮</option>
+                </select>
+              </label>
+              <button id="btn-launch-sandbox" class="sandbox-launch-btn">🚀 启动沙盒</button>
+              <button id="btn-launch-sandbox-final" class="sandbox-launch-btn alt">🛬 沙盒直飞五边</button>
+            </div>
           </div>
 
           <div id="mission-grid" class="mission-grid"></div>
@@ -175,7 +230,7 @@
       <!-- Esc Pause Overlay -->
       <div id="pause-overlay" class="overlay hidden">
         <div class="pause-card">
-          <div class="logo-badge">FLIGHT PAUSED // v1.1-UX</div>
+          <div class="logo-badge">FLIGHT PAUSED // v1.2</div>
           <h2>飞行已暂停</h2>
           <p class="subtitle">按 Esc 随时继续执飞，或一键跳至五边进近练习降落</p>
           <div class="pause-actions">
