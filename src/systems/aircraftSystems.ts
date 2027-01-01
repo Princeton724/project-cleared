@@ -81,6 +81,11 @@ export function createInitialAircraftState(mission: MissionConfig): AircraftStat
     stallWarning: false,
     stalling: false,
     overspeed: false,
+    arrestingWireCaught: 0,
+    activeWeather: mission.weather,
+    lightningFlashIntensity: 0,
+    hailIntensity: mission.weather === 'HAIL' ? 1 : 0,
+    windshieldIceOpacity: 0,
 
     engines: [
       {
@@ -275,13 +280,21 @@ export function stepAircraftSystems(
     s.fuelLeftKg = Math.max(20, s.fuelLeftKg - 16.5 * dt);
   }
 
-  s.inIcingZone = !s.onGround && s.oatC <= 2 && s.altitudeFt > 2200 && mission.oatGroundC <= 7;
-  if ((s.inIcingZone || s.failures.some((f) => f.type === 'PITOT_ICE' && f.stage === 'ACTIVE')) && !ctrl.antiIce) {
-    s.iceAccumulation = Math.min(1, s.iceAccumulation + 0.032 * dt);
+  const hailActive = s.activeWeather === 'HAIL';
+  s.inIcingZone =
+    hailActive || (!s.onGround && s.oatC <= 2 && s.altitudeFt > 2200 && mission.oatGroundC <= 7);
+  if (
+    (s.inIcingZone || s.failures.some((f) => f.type === 'PITOT_ICE' && f.stage === 'ACTIVE')) &&
+    !ctrl.antiIce
+  ) {
+    const iceRate = hailActive ? 0.055 : 0.032;
+    s.iceAccumulation = Math.min(1, s.iceAccumulation + iceRate * dt);
     if (s.iceAccumulation > 0.28) s.pitotIced = true;
+    s.windshieldIceOpacity = Math.min(0.85, s.windshieldIceOpacity + (hailActive ? 0.08 : 0.03) * dt);
   } else if (ctrl.antiIce || s.oatC > 4) {
-    s.iceAccumulation = Math.max(0, s.iceAccumulation - 0.08 * dt);
+    s.iceAccumulation = Math.max(0, s.iceAccumulation - 0.09 * dt);
     if (s.iceAccumulation < 0.15) s.pitotIced = false;
+    s.windshieldIceOpacity = Math.max(0, s.windshieldIceOpacity - 0.16 * dt);
   }
 
   // 4. Navigation, Waypoints & ILS Glideslope/Localizer
@@ -299,9 +312,10 @@ export function stepAircraftSystems(
     }
   }
 
-  // ILS Localizer & 3-degree Glideslope relative to arrival runway aiming point (300m past threshold)
+  // ILS Localizer & 3-degree Glideslope relative to arrival runway aiming point (115m on Carrier, 300m on Airport)
   const arrCoords = getRunwayCoords(s.x, s.z, arr);
-  const distBeforeAimM = 300 - arrCoords.alongM; // positive while approaching threshold
+  const aimPointM = arr.style === 'CARRIER' ? 115 : 300;
+  const distBeforeAimM = aimPointM - arrCoords.alongM;
   s.ilsInRange = arr.hasIls && distBeforeAimM > -200 && distBeforeAimM < 12 * NM_TO_M;
 
   if (s.ilsInRange) {
@@ -403,22 +417,37 @@ export function stepAircraftSystems(
       triggerIntercom(s, '乘务长：“各位乘客请系好安全带，机长正在复飞重新进近！”');
     } else if (s.touchdownRecorded && s.onGround) {
       s.phase = 'ROLLOUT';
-      if (Math.abs(s.touchdownVsFpm) < 160) {
+      if (arr.style === 'CARRIER' && s.arrestingWireCaught > 0) {
+        s.pendingGpws.push('CABLE_CATCH');
+        addFdmEvent(s, 'BONUS', +12, `成功勾住 CVN-77 第 ${s.arrestingWireCaught} 号拦阻索！海军王牌着舰 +12`);
+        triggerIntercom(s, `客舱沸腾：“抓到 ${s.arrestingWireCaught} 号拦阻索啦！！安全带差点把我们勒飞，机长太帅了！”`);
+      } else if (arr.style === 'COUNTRY_ROAD') {
+        triggerIntercom(s, '乘务长探出窗外：“机长你真把喷气客机降在麦田土路上了！旁边奶牛都看傻了！”');
+      } else if (arr.style === 'SEA_ISLAND') {
+        triggerIntercom(s, '客舱欢呼：“落地旁边就是白沙滩和椰子树！这波海岛直达太丝滑了！”');
+      } else if (Math.abs(s.touchdownVsFpm) < 160) {
         triggerIntercom(s, '客舱响起掌声：“太丝滑了！机长这是黄油接地啊！”');
       } else if (Math.abs(s.touchdownVsFpm) > 420) {
         triggerIntercom(s, '乘务长扶着舱壁：“哎哟我的腰！餐车差点飞起来了机长！”');
       }
     }
   } else if (s.phase === 'ROLLOUT') {
-    // Mission complete when stopped safely on or near arrival runway!
     const destC = getRunwayCoords(s.x, s.z, arr);
-    if (s.groundSpeedKts < 8) {
+    // Carrier Bolter! Missed wires and launched back off the bow into the air -> Go-Around!
+    if (arr.style === 'CARRIER' && !s.onGround && s.arrestingWireCaught === 0 && destC.alongM > arr.lengthM) {
+      s.phase = 'GO_AROUND';
+      s.touchdownRecorded = false;
+      s.goAroundCount++;
+      addFdmEvent(s, 'BONUS', +5, '航母逃逸复飞 (BOLTER)！错过拦阻索果断拉起重来 +5');
+      s.atcMessage = '航母舰岛 LSO：BOLTER！BOLTER！错过拦阻索，满油门拉起盘旋重进着舰！';
+      triggerIntercom(s, '乘务长尖叫：“没挂住钢索！我们又从航母舰首冲上天啦！！”');
+    } else if (s.groundSpeedKts < 8) {
       s.phase = 'COMPLETED';
       s.completed = true;
       if (!rwyCheck.onRunway || destC.alongM > arr.lengthM + 40) {
         addFdmEvent(s, 'PENALTY', -20, '飞机冲出跑道边界刹停！');
       }
-    } else if (destC.alongM > arr.lengthM + 180) {
+    } else if (arr.style !== 'CARRIER' && destC.alongM > arr.lengthM + 180) {
       s.crashed = true;
       s.crashReason = '冲出跑道尽头 (Runway Overrun)！落地后请及时拉起反推(REV)并踩刹车(B)。';
     }

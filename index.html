@@ -9,6 +9,10 @@
     <div id="app">
       <canvas id="scene-canvas"></canvas>
 
+      <!-- Weather Atmospheric Screen Overlays (Lightning Flash & Hail Windshield Frost) -->
+      <div id="lightning-flash"></div>
+      <div id="frost-overlay"></div>
+
       <!-- Virtual Yoke Reticle (Visible when Space toggles Mouse Virtual Yoke) -->
       <div id="virtual-yoke-overlay" class="hidden">
         <div class="vy-box">
@@ -44,6 +48,7 @@
         </div>
 
         <div class="hud-right">
+          <button id="btn-weather" class="hud-btn weather-btn" title="实时切换天气：晴/暴雨/闪电雷暴/冰雹">☀️ 晴朗</button>
           <span id="input-badge" class="badge">键鼠</span>
           <button id="btn-qrh" class="hud-btn warn-outline">检查单 (Tab)</button>
           <button id="btn-audio" class="hud-btn" title="音效开关 (M)">🔊</button>
@@ -138,7 +143,7 @@
             <div class="logo-badge">RJ-200 SIMULATOR // GDD v1.1</div>
             <h1>临界航班 <span>Project Cleared</span></h1>
             <p class="subtitle">
-              19 项真联动 3D 驾驶舱 · 第三人称 3D 追尾环绕视角 · 120Hz 气动物理 · 支持手柄与鼠标虚拟操纵盘
+              19 项真联动 3D 驾驶舱 · 航母舰岛/乡间土路/珊瑚海岛跑道 · 暴雨闪电冰雹天气系统 · 支持手柄与外部 3D 视角
             </p>
           </div>
 

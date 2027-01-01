@@ -380,3 +380,117 @@ export function createSmokeTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
+
+/**
+ * Aircraft Carrier Steel Flight Deck Texture (CVN-77, foul lines, 4 arresting wires, blast markings)
+ */
+export function createCarrierDeckTexture(): THREE.CanvasTexture {
+  const w = 512;
+  const h = 2048;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#242933';
+  ctx.fillRect(0, 0, w, h);
+
+  for (let i = 0; i < 12000; i++) {
+    const gx = Math.floor(hash2(i, 4.2) * w);
+    const gy = Math.floor(hash2(i, 8.8) * h);
+    ctx.fillStyle = hash2(i, 1.7) > 0.5 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.07)';
+    ctx.fillRect(gx, gy, 4, 8);
+  }
+
+  ctx.fillStyle = 'rgba(8, 10, 14, 0.52)';
+  ctx.fillRect(150, 1280, 75, 580);
+  ctx.fillRect(285, 1280, 75, 580);
+
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(16, 0, 10, h);
+  ctx.fillRect(w - 26, 0, 10, h);
+  ctx.fillStyle = '#f8fafc';
+  for (let y = 0; y < h; y += 64) {
+    ctx.fillRect(16, y, 10, 32);
+    ctx.fillRect(w - 26, y, 10, 32);
+  }
+
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(46, 80, 8, h - 160);
+  ctx.fillRect(w - 54, 80, 8, h - 160);
+
+  for (let y = 140; y < h - 110; y += 92) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(w / 2 - 8, y, 16, 52);
+  }
+
+  ctx.save();
+  ctx.fillStyle = '#f1f5f9';
+  ctx.font = 'bold 116px Consolas, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('77', w / 2, 165);
+  ctx.restore();
+
+  const wireYs = [1820, 1670, 1520, 1370];
+  for (const wy of wireYs) {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(54, wy - 4, w - 108, 9);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(42, wy - 7, 16, 14);
+    ctx.fillRect(w - 58, wy - 7, 16, 14);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(54, wy - 1, w - 108, 3);
+  }
+
+  for (let x = 28; x < w - 28; x += 36) {
+    ctx.fillStyle = (x / 36) % 2 === 0 ? '#facc15' : '#111827';
+    ctx.fillRect(x, h - 24, 36, 24);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 16;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Rural Country Dirt & Gravel Road Texture (wheel ruts, dusty ochre soil, grassy verges)
+ */
+export function createCountryRoadTexture(): THREE.CanvasTexture {
+  const w = 512;
+  const h = 2048;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#536b32';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.fillStyle = '#9a7b52';
+  ctx.fillRect(44, 0, w - 88, h);
+
+  ctx.fillStyle = '#b09166';
+  ctx.fillRect(216, 0, 80, h);
+  ctx.fillStyle = '#7c603e';
+  ctx.fillRect(128, 0, 56, h);
+  ctx.fillRect(328, 0, 56, h);
+
+  for (let i = 0; i < 22000; i++) {
+    const gx = Math.floor(hash2(i, 2.3) * w);
+    const gy = Math.floor(hash2(i, 7.1) * h);
+    const r = hash2(i, 9.4);
+    ctx.fillStyle = r > 0.65 ? 'rgba(235,215,180,0.12)' : r < 0.3 ? 'rgba(65,45,25,0.14)' : 'rgba(95,120,50,0.08)';
+    ctx.fillRect(gx, gy, 4, 7);
+  }
+
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
+  ctx.fillRect(92, 1950, 90, 28);
+  ctx.fillRect(w - 182, 1950, 90, 28);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 16;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}

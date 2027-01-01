@@ -1,5 +1,7 @@
 export type MainPwrMode = 'OFF' | 'ON' | 'APU';
 export type SpeedbrakeMode = 'RET' | 'ARMED' | 'FULL';
+export type RunwayStyle = 'AIRPORT' | 'CARRIER' | 'COUNTRY_ROAD' | 'SEA_ISLAND';
+export type WeatherPreset = 'CLEAR' | 'RAIN' | 'STORM' | 'HAIL';
 export type FlightPhase =
   | 'PREFLIGHT'
   | 'LINEUP'
@@ -39,6 +41,8 @@ export interface RunwayDef {
   widthM: number;
   /** Has ILS glideslope/localizer */
   hasIls: boolean;
+  /** Visual & physical runway style */
+  style: RunwayStyle;
 }
 
 export interface WaypointDef {
@@ -83,6 +87,7 @@ export interface MissionConfig {
   windSpeedKts: number;
   windGustKts: number;
   runwayWet: boolean;
+  weather: WeatherPreset;
   cruiseAltFt: number;
   departure: RunwayDef;
   arrival: RunwayDef;
@@ -230,7 +235,7 @@ export interface AircraftState {
   aileronDeflection: number; // -1..1
   rudderDeflection: number; // -1..1
 
-  // Ground contact
+  // Ground contact & carrier arresting wire
   onGround: boolean;
   mainGearCompression: number;
   noseGearCompression: number;
@@ -238,6 +243,11 @@ export interface AircraftState {
   stallWarning: boolean;
   stalling: boolean;
   overspeed: boolean;
+  arrestingWireCaught: number; // 0 = none, 1..4 = wire number caught on carrier!
+  activeWeather: WeatherPreset;
+  lightningFlashIntensity: number; // 0..1 screen/cockpit flash
+  hailIntensity: number; // 0..1 active hail hammering intensity
+  windshieldIceOpacity: number; // 0..1 frost/hail stress on glass
 
   // Subsystems
   engines: [EngineState, EngineState];

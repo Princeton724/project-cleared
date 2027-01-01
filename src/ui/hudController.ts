@@ -1,6 +1,13 @@
 import * as THREE from 'three';
-import { AircraftState, FdmReport, FlightInput, FlightPhase, MissionConfig } from '../core/types';
+import { AircraftState, FdmReport, FlightInput, FlightPhase, MissionConfig, WeatherPreset } from '../core/types';
 import { MISSIONS } from '../scenarios/missions';
+
+const WEATHER_LABELS: Record<WeatherPreset, string> = {
+  CLEAR: '☀️ 晴朗',
+  RAIN: '🌧️ 暴雨',
+  STORM: '⚡ 雷暴闪电',
+  HAIL: '🧊 暴风冰雹',
+};
 
 const PHASE_LABELS: Record<FlightPhase, string> = {
   PREFLIGHT: '航前启动',
@@ -23,6 +30,7 @@ export interface HudCallbacks {
   onToggleYoke: () => void;
   onAtcAck: () => void;
   onToggleMute: () => void;
+  onCycleWeather: () => void;
   onRetry: () => void;
   onNextMission: () => void;
   onReturnMenu: () => void;
@@ -58,6 +66,9 @@ export class HudController {
   private inputBadge = document.getElementById('input-badge')!;
   private btnToggleYoke = document.getElementById('btn-toggle-yoke')!;
   private btnAudio = document.getElementById('btn-audio')!;
+  private btnWeather = document.getElementById('btn-weather')!;
+  private lightningFlashEl = document.getElementById('lightning-flash')!;
+  private frostOverlayEl = document.getElementById('frost-overlay')!;
   private camBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.cam-btn'));
 
   private qrhPanel = document.getElementById('qrh-panel')!;
@@ -121,6 +132,7 @@ export class HudController {
     this.btnToggleYoke.addEventListener('click', () => this.callbacks.onToggleYoke());
     this.btnAtcAck.addEventListener('click', () => this.callbacks.onAtcAck());
     this.btnAudio.addEventListener('click', () => this.callbacks.onToggleMute());
+    this.btnWeather.addEventListener('click', () => this.callbacks.onCycleWeather());
     document.getElementById('btn-qrh')!.addEventListener('click', () => this.toggleQrh());
     document.getElementById('btn-close-qrh')!.addEventListener('click', () => this.toggleQrh(false));
 
@@ -150,6 +162,8 @@ export class HudController {
     this.extHud.classList.add('hidden');
     this.qrhPanel.classList.add('hidden');
     this.intercomToast.classList.add('hidden');
+    this.lightningFlashEl.style.opacity = '0';
+    this.frostOverlayEl.style.opacity = '0';
   }
 
   public showInFlight(): void {
@@ -264,6 +278,11 @@ export class HudController {
       this.extCallout.classList.toggle('danger', danger);
       if (calloutText) this.extCallout.textContent = calloutText;
     }
+
+    // Weather button & Lightning/Frost full-screen VFX overlays
+    this.btnWeather.textContent = WEATHER_LABELS[s.activeWeather];
+    this.lightningFlashEl.style.opacity = String(Math.min(0.68, s.lightningFlashIntensity * 0.68));
+    this.frostOverlayEl.style.opacity = String(isExteriorView ? 0 : s.windshieldIceOpacity * 0.85);
 
     // 4. Input badge & ATC & Intercom
     if (input.inputSource === 'GAMEPAD') {
@@ -403,14 +422,33 @@ export class HudController {
     } else if (s.phase === 'APPROACH' || s.phase === 'LANDING') {
       const gearOk = s.gearPos > 0.95;
       const flapOk = ctrl.flapDetent === 2;
+      const isCarrier = mission.arrival.style === 'CARRIER';
+      const isDirt = mission.arrival.style === 'COUNTRY_ROAD';
       steps.push(makeStep('放起落架确认三绿灯 (按 G)', gearOk ? '3 GREEN' : s.gearJammed ? '卡阻!' : '未放!', gearOk ? 'done' : 'active'));
       steps.push(makeStep('放满着陆襟翼 30° (按 ])', `${Math.round(s.flapDeg)}°`, flapOk ? 'done' : gearOk ? 'active' : 'todo'));
-      steps.push(makeStep('五边控速 ~132 kt 对准跑道', `${Math.round(s.iasKts)} kt`, Math.abs(s.iasKts - 132) < 16 ? 'done' : 'active'));
-      steps.push(makeStep('50ft 轻拉 S 拉平 + 收油门(F)', `离地 ${Math.round(s.aglFt)} ft`, s.aglFt < 80 ? 'active' : 'todo'));
+      steps.push(
+        makeStep(
+          isCarrier ? '对准舰岛左侧甲板拦阻索 (132 kt)' : isDirt ? '严控中线对准窄土路 (130 kt)' : '五边控速 ~132 kt 对准跑道',
+          `${Math.round(s.iasKts)} kt`,
+          Math.abs(s.iasKts - 132) < 16 ? 'done' : 'active'
+        )
+      );
+      steps.push(
+        makeStep(
+          isCarrier ? '看左侧助降灯，压上甲板挂索！' : '50ft 轻拉 S 拉平 + 收油门(F)',
+          `离地 ${Math.round(s.aglFt)} ft`,
+          s.aglFt < 120 ? 'active' : 'todo'
+        )
+      );
     } else if (s.phase === 'ROLLOUT') {
-      const revOn = ctrl.throttleL < -0.05 || ctrl.throttleR < -0.05;
-      steps.push(makeStep('长按 F 拉起反推 REV 减速', revOn ? 'REV 展开' : '未开反推', revOn ? 'done' : 'active'));
-      steps.push(makeStep('按住 B 键踩刹车停稳', `${Math.round(s.groundSpeedKts)} kt`, s.groundSpeedKts < 15 ? 'done' : 'active'));
+      if (s.arrestingWireCaught > 0) {
+        steps.push(makeStep(`已勾住 CVN-77 第 ${s.arrestingWireCaught} 号拦阻索！`, '急停中', 'done'));
+        steps.push(makeStep('保持机头居中等待甲板停稳', `${Math.round(s.groundSpeedKts)} kt`, s.groundSpeedKts < 15 ? 'done' : 'active'));
+      } else {
+        const revOn = ctrl.throttleL < -0.05 || ctrl.throttleR < -0.05;
+        steps.push(makeStep('长按 F 拉起反推 REV 减速', revOn ? 'REV 展开' : '未开反推', revOn ? 'done' : 'active'));
+        steps.push(makeStep('按住 B 键踩刹车停稳', `${Math.round(s.groundSpeedKts)} kt`, s.groundSpeedKts < 15 ? 'done' : 'active'));
+      }
     }
 
     this.guidanceSteps.innerHTML = steps.join('');

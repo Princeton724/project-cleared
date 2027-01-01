@@ -102,6 +102,7 @@ export class AircraftExterior {
   private smokeTex: THREE.CanvasTexture;
   private wasOnGround = true;
   private fireSmokeTimer = 0;
+  private dirtDustTimer = 0;
 
   private fuseMat!: THREE.MeshStandardMaterial;
   private fan1Group = new THREE.Group();
@@ -513,23 +514,30 @@ export class AircraftExterior {
     this.particles.push({ sprite: sp, vx, vy, vz, age: 0, life, startScale });
   }
 
-  public update(s: AircraftState, visible: boolean, dt: number): void {
+  public update(s: AircraftState, mission: MissionConfig, visible: boolean, dt: number): void {
     this.root.visible = visible;
     this.particleGroup.visible = visible;
 
-    // Emit realistic white tire-rubber touchdown smoke on wheel contact!
+    const isDirtRoll =
+      s.onGround &&
+      s.groundSpeedKts > 18 &&
+      ((mission.arrival.style === 'COUNTRY_ROAD' && s.distToDestNm < 2.0) ||
+        (mission.departure.style === 'COUNTRY_ROAD' && s.distToDestNm > 5.0));
+
+    // Emit realistic white tire-rubber touchdown smoke (or brown dust on dirt road!)
     if (s.onGround && !this.wasOnGround && s.hasTakenOff && s.groundSpeedKts > 45) {
       const hRad = s.headingRad;
       const rx = Math.cos(hRad);
       const rz = Math.sin(hRad);
       const puffCount = Math.min(8, Math.max(3, Math.round(Math.abs(s.vsFpm) / 110)));
+      const puffColor = isDirtRoll ? 0xb89668 : 0xe2e8f0;
       for (let i = 0; i < puffCount; i++) {
         for (const side of [-2.4, 2.4]) {
           this.spawnSmokePuff(
             s.x + rx * side + (Math.random() - 0.5) * 0.8,
             Math.max(0.4, s.y - 1.9),
             s.z + rz * side + (Math.random() - 0.5) * 0.8,
-            0xe2e8f0,
+            puffColor,
             1.6 + Math.random() * 1.1,
             1.8 + Math.random() * 0.9,
             s.windX * 0.6 + (Math.random() - 0.5) * 3,
@@ -540,6 +548,30 @@ export class AircraftExterior {
       }
     }
     this.wasOnGround = s.onGround;
+
+    // Continuous dusty rooster-tail when rolling on Country Dirt Road!
+    if (visible && isDirtRoll) {
+      this.dirtDustTimer += dt;
+      if (this.dirtDustTimer > 0.06) {
+        this.dirtDustTimer = 0;
+        const hRad = s.headingRad;
+        const rx = Math.cos(hRad);
+        const rz = Math.sin(hRad);
+        for (const side of [-2.4, 2.4]) {
+          this.spawnSmokePuff(
+            s.x + rx * side,
+            Math.max(0.4, s.y - 1.85),
+            s.z + rz * side,
+            0xb59163,
+            1.8,
+            1.2,
+            s.windX * 0.5,
+            2.1,
+            s.windZ * 0.5
+          );
+        }
+      }
+    }
 
     // Emit dramatic dark smoke trail when Engine 2 is on fire!
     if (visible && s.engines[1].onFire) {

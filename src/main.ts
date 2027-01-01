@@ -4,12 +4,13 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { AircraftState, MissionConfig } from './core/types';
+import { AircraftState, MissionConfig, WeatherPreset } from './core/types';
 import { MISSIONS } from './scenarios/missions';
 import { createInitialAircraftState, stepAircraftSystems, buildFdmReport } from './systems/aircraftSystems';
 import { stepFlightPhysics } from './physics/flightModel';
 import { AvionicsDisplays } from './avionics/avionicsDisplays';
 import { SkyAndAtmosphere } from './graphics/skyAndAtmosphere';
+import { WeatherSystem } from './graphics/weatherSystem';
 import { WorldScene } from './cockpit/worldScene';
 import { CockpitScene, InteractiveControl } from './cockpit/cockpitScene';
 import { AircraftExterior } from './cockpit/aircraftExterior';
@@ -26,6 +27,7 @@ class FlightGameApp {
   private camera: THREE.PerspectiveCamera;
 
   private sky: SkyAndAtmosphere;
+  private weather: WeatherSystem;
   private avionics: AvionicsDisplays;
   private world: WorldScene;
   private cockpit: CockpitScene;
@@ -78,6 +80,15 @@ class FlightGameApp {
 
     this.sound = new SoundEngine();
     this.sky = new SkyAndAtmosphere(this.scene, this.renderer);
+    this.weather = new WeatherSystem(this.scene, {
+      onThunder: (distFactor) => this.sound.playThunder(distFactor),
+      onHailImpact: () => this.sound.playHailImpact(),
+      onLightningStrikeNear: () => {
+        if (!this.inFlight) return;
+        this.state.intercomMessage = '乘客惊呼：“闪电就在窗外劈下来了！！太吓人啦！！”';
+        this.state.intercomTimerSec = 4.2;
+      },
+    });
     this.avionics = new AvionicsDisplays();
     this.world = new WorldScene(this.scene, this.sky);
     this.cockpit = new CockpitScene(this.scene, this.avionics, () => this.sound.playClick());
@@ -94,6 +105,7 @@ class FlightGameApp {
       onToggleYoke: () => this.toggleYoke(),
       onAtcAck: () => this.acknowledgeAtc(),
       onToggleMute: () => this.toggleMute(),
+      onCycleWeather: () => this.cycleWeather(),
       onRetry: () => this.startMission(this.currentMission),
       onNextMission: () => {
         const next = MISSIONS.find((m) => m.id === this.currentMission.id + 1);
@@ -188,6 +200,16 @@ class FlightGameApp {
     this.sound.unlock();
     this.sound.setMuted(!this.sound.muted);
     this.hud.setAudioBtnState(this.sound.muted);
+  }
+
+  private cycleWeather(): void {
+    const order: WeatherPreset[] = ['CLEAR', 'RAIN', 'STORM', 'HAIL'];
+    const next = order[(order.indexOf(this.state.activeWeather) + 1) % order.length];
+    this.state.activeWeather = next;
+    this.sound.playClick(1050, 0.03);
+    if (next === 'STORM') {
+      this.sound.playThunder(0.75);
+    }
   }
 
   private acknowledgeAtc(): void {
@@ -345,11 +367,12 @@ class FlightGameApp {
       }
     }
 
-    // Always update 3D visuals & Avionics screens
+    // Always update 3D visuals, Weather & Avionics screens
     this.avionics.update(this.state, this.currentMission);
     this.world.update(this.state, this.currentMission, rawDt);
     this.cockpit.update(this.state, this.camera, rawDt);
-    this.exterior.update(this.state, this.cockpit.isExteriorView, rawDt);
+    this.exterior.update(this.state, this.currentMission, this.cockpit.isExteriorView, rawDt);
+    this.weather.update(this.state, this.camera, rawDt);
     this.composer.render();
 
     requestAnimationFrame((t) => this.loop(t));

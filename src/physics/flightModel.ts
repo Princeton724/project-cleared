@@ -70,7 +70,9 @@ export function isOnAnyRunway(
 ): { onRunway: boolean; rwy: MissionConfig['departure'] | null; alongM: number; crossM: number } {
   for (const rwy of [mission.departure, mission.arrival]) {
     const { alongM, crossM } = getRunwayCoords(x, z, rwy);
-    if (alongM >= -120 && alongM <= rwy.lengthM + 100 && Math.abs(crossM) <= rwy.widthM * 0.6) {
+    const padAlong = rwy.style === 'CARRIER' ? 8 : 110;
+    const widthFactor = rwy.style === 'CARRIER' ? 0.56 : 0.62;
+    if (alongM >= -padAlong && alongM <= rwy.lengthM + padAlong && Math.abs(crossM) <= rwy.widthM * widthFactor) {
       return { onRunway: true, rwy, alongM, crossM };
     }
   }
@@ -91,13 +93,15 @@ export function stepFlightPhysics(
 
   const ctrl = s.controls;
 
-  // 1. Update Wind & Turbulence field
+  // 1. Update Wind & Dynamic Weather Turbulence field
   const gustWave =
     Math.sin(s.flightTimeSec * 0.7) * 0.6 + Math.sin(s.flightTimeSec * 1.9 + 1.2) * 0.4;
   const windShearActive = s.failures.some((f) => f.type === 'WINDSHEAR' && f.stage === 'ACTIVE');
+  const wxGustBoost =
+    s.activeWeather === 'STORM' ? 9 : s.activeWeather === 'HAIL' ? 11 : s.activeWeather === 'RAIN' ? 3 : 0;
   const effWindKts = Math.max(
     0,
-    mission.windSpeedKts + mission.windGustKts * gustWave + (windShearActive ? 14 : 0)
+    mission.windSpeedKts + (mission.windGustKts + wxGustBoost * 0.45) * gustWave + wxGustBoost * 0.35 + (windShearActive ? 14 : 0)
   );
   // Wind direction is FROM which wind blows; air moves toward windDir + 180
   const windToRad = THREE.MathUtils.degToRad(mission.windDirDeg + 180);
@@ -106,21 +110,32 @@ export function stepFlightPhysics(
   s.windDirDeg = mission.windDirDeg;
   s.windX = Math.sin(windToRad) * windMs;
   s.windZ = -Math.cos(windToRad) * windMs;
-  s.windY = windShearActive ? -5.8 - 2.2 * Math.sin(s.flightTimeSec * 2.5) : 0;
+  const wxDraft =
+    s.activeWeather === 'STORM'
+      ? Math.sin(s.flightTimeSec * 3.1) * 2.2
+      : s.activeWeather === 'HAIL'
+        ? -1.4 + Math.sin(s.flightTimeSec * 4.3) * 2.6
+        : 0;
+  s.windY = (windShearActive ? -5.8 - 2.2 * Math.sin(s.flightTimeSec * 2.5) : 0) + wxDraft;
 
-  // Storm cell turbulence check
+  // Storm cell & active storm/hail turbulence (only affects airborne flight, NOT parked 24-ton jet!)
   let stormTurb = 0;
-  for (const cell of mission.storms) {
-    const d = Math.hypot(s.x - cell.x, s.z - cell.z);
-    if (d < cell.radiusM) {
-      const factor = (1 - d / cell.radiusM) * cell.intensity;
-      stormTurb = Math.max(stormTurb, factor);
+  if (!s.onGround) {
+    stormTurb = s.activeWeather === 'HAIL' ? 0.32 : s.activeWeather === 'STORM' ? 0.25 : 0;
+    for (const cell of mission.storms) {
+      const d = Math.hypot(s.x - cell.x, s.z - cell.z);
+      if (d < cell.radiusM) {
+        const factor = (1 - d / cell.radiusM) * cell.intensity;
+        stormTurb = Math.max(stormTurb, factor);
+      }
     }
+    if (stormTurb > 0.05) {
+      s.windY += Math.sin(s.flightTimeSec * 5.2) * stormTurb * 3.8;
+    }
+  } else {
+    s.windY = 0;
   }
   s.inStormTurbulence = stormTurb;
-  if (stormTurb > 0.05) {
-    s.windY += Math.sin(s.flightTimeSec * 6.5) * stormTurb * 6.0;
-  }
 
   // 2. Actuator motion: Flaps, Gear, Speedbrake, Trim
   const targetFlapDeg = FLAP_DEGS[ctrl.flapDetent];
@@ -409,7 +424,7 @@ export function stepFlightPhysics(
   const rollTorque =
     (s.aileronDeflection * 1.05 - slipRad * 0.22 + fuelImbalance * 0.22 + gentleSpiralStability) * controlEff +
     stallRollKick +
-    (stormTurb > 0.1 ? Math.sin(s.flightTimeSec * 5.2) * stormTurb * 0.4 : 0);
+    (!s.onGround && stormTurb > 0.1 ? Math.sin(s.flightTimeSec * 4.6) * stormTurb * 0.32 : 0);
   const rollDamping = -s.rollRate * (3.2 + controlEff * 3.0);
   const rollAccel = rollTorque * 2.1 + rollDamping;
 
@@ -420,14 +435,29 @@ export function stepFlightPhysics(
   const yawDamping = -s.yawRate * (3.4 + controlEff * 2.8);
   const yawAccel = yawTorque * 1.45 + yawDamping;
 
-  // 8. Ground / 3-Point Spring-Damper Landing Gear Physics
-  const gearHeightM = 2.2; // CG height above ground when resting on wheels
+  // 8. Ground / 3-Point Spring-Damper Landing Gear Physics (Supports 18m Elevated Carrier Deck + Arresting Wires!)
+  const gearHeightM = 2.2;
   const wheelBottomY = s.y - gearHeightM;
   const rwyCheck = isOnAnyRunway(s.x, s.z, mission);
-  const groundY = rwyCheck.rwy ? rwyCheck.rwy.elevationM : 0;
+  const onCarrierFootprint = rwyCheck.onRunway && rwyCheck.rwy?.style === 'CARRIER';
+  const groundY = rwyCheck.rwy ? rwyCheck.rwy.elevationM : mission.arrival.style === 'CARRIER' ? -3.0 : 0;
+
+  // Carrier stern ramp strike check (hitting hull side below the 18m deck!)
+  if (onCarrierFootprint && rwyCheck.rwy && wheelBottomY < rwyCheck.rwy.elevationM - 3.2) {
+    s.crashed = true;
+    s.crashReason = '高度过低，撞上航母舰尾装甲！(Ramp Strike)';
+    return;
+  }
+
+  // Open ocean water splash crash when off carrier deck
+  if (!rwyCheck.onRunway && mission.arrival.style === 'CARRIER' && s.distToDestNm < 4.5 && wheelBottomY <= -2.0) {
+    s.crashed = true;
+    s.crashReason = '偏离航母甲板坠入大海！(Ocean Splash Down)';
+    return;
+  }
 
   const wasOnGround = s.onGround;
-  if (wheelBottomY <= groundY + 0.02) {
+  if (wheelBottomY <= groundY + 0.04) {
     // Check gear-up belly crash!
     if (s.gearPos < 0.75 && s.hasTakenOff && s.groundSpeedKts > 30) {
       s.crashed = true;
@@ -443,7 +473,9 @@ export function stepFlightPhysics(
     // Record touchdown on first contact after being airborne
     if (!wasOnGround && s.hasTakenOff) {
       const tdVsFpm = Math.abs(s.vsFpm);
-      if (tdVsFpm > 920) {
+      // Carrier naval landings tolerate slightly firmer touchdown (up to 1050 fpm)
+      const crashVsLimit = onCarrierFootprint ? 1050 : 920;
+      if (tdVsFpm > crashVsLimit) {
         s.crashed = true;
         s.crashReason = `接地垂直速度过大 (${Math.round(tdVsFpm)} fpm)，主起落架结构折损！`;
         return;
@@ -459,14 +491,32 @@ export function stepFlightPhysics(
         s.touchdownVsFpm = s.vsFpm;
         const destCoord = getRunwayCoords(s.x, s.z, mission.arrival);
         s.touchdownCenterlineM = destCoord.crossM;
-        // Aiming point is 300m past threshold
-        s.touchdownZoneErrM = destCoord.alongM - 300;
+        const aimM = mission.arrival.style === 'CARRIER' ? 115 : 300;
+        s.touchdownZoneErrM = destCoord.alongM - aimM;
       }
 
-      // Bounce physics if hard landing (> 520 fpm)
-      if (tdVsFpm > 520 && s.vy < -2.6) {
+      // Bounce physics if hard landing (> 520 fpm, damped on carrier if wire caught)
+      if (tdVsFpm > 520 && s.vy < -2.6 && !onCarrierFootprint) {
         s.vy = Math.abs(s.vy) * 0.36;
       }
+    }
+
+    // Carrier Arresting Wire Hook Catch (Wires #1..#4 at alongM = 30m .. 220m)!
+    if (
+      onCarrierFootprint &&
+      s.hasTakenOff &&
+      s.arrestingWireCaught === 0 &&
+      s.gearPos > 0.85 &&
+      s.groundSpeedKts < 175 &&
+      rwyCheck.alongM >= 25 &&
+      rwyCheck.alongM <= 225
+    ) {
+      const wire =
+        rwyCheck.alongM < 75 ? 1 : rwyCheck.alongM < 120 ? 2 : rwyCheck.alongM < 165 ? 3 : 4;
+      s.arrestingWireCaught = wire;
+      // Pull throttle to idle upon wire trap
+      ctrl.throttleL = Math.min(ctrl.throttleL, 0);
+      ctrl.throttleR = Math.min(ctrl.throttleR, 0);
     }
 
     // Spring-damper normal force
@@ -475,11 +525,10 @@ export function stepFlightPhysics(
     const normalForce = Math.max(0, kSpring * compression - cDamper * s.vy);
     _force.y += normalForce;
 
-    // Ground attitude alignment (level roll, restrict nose-down below -1°, prevent tailstrike > 13.5°)
+    // Ground attitude alignment
     s.bankRad *= Math.max(0, 1 - 10 * dt);
     s.rollRate *= Math.max(0, 1 - 14 * dt);
 
-    // Rotation on ground: allow nose up above 85 kts, otherwise keep nose on tarmac
     const minPitch = THREE.MathUtils.degToRad(-0.5);
     const maxPitch = THREE.MathUtils.degToRad(13.5);
     if (s.iasKts < 80) {
@@ -491,29 +540,38 @@ export function stepFlightPhysics(
       if (s.pitchRad <= minPitch + 0.001 && s.pitchRate < 0) s.pitchRate = 0;
     }
 
-    // Lateral tire grip (resists crosswind crab slide on runway)
+    // Lateral tire grip (lower on wet runway or dusty dirt country road)
     const vGroundFwd = s.vx * _fwd.x + s.vz * _fwd.z;
     const vGroundRight = s.vx * _right.x + s.vz * _right.z;
-    const gripFactor = mission.runwayWet ? 0.62 : 1.0;
+    const isDirt = rwyCheck.rwy?.style === 'COUNTRY_ROAD';
+    const gripFactor = isDirt ? 0.68 : mission.runwayWet || s.activeWeather !== 'CLEAR' ? 0.62 : 1.0;
     const latFriction = -vGroundRight * MASS_KG * 4.8 * gripFactor;
     _force.x += _right.x * latFriction;
     _force.z += _right.z * latFriction;
 
-    // Rolling resistance + Parking brake + Manual brake + Gentle landing autobrake
+    // Rolling resistance + Brakes + Massive Carrier Arresting Cable Trap Deceleration!
     let brakeCmd = input.brake;
     if (ctrl.parkingBrake) brakeCmd = 1.0;
     else if (s.touchdownRecorded && ctrl.throttleL <= 0.05 && ctrl.throttleR <= 0.05 && s.hydPressurePsi > 1200) {
-      // Gentle automatic landing deceleration as designed in v1.1!
-      brakeCmd = Math.max(brakeCmd, 0.36);
+      brakeCmd = Math.max(brakeCmd, 0.38);
     }
-    const offRunwayDrag = rwyCheck.onRunway ? 0.018 : 0.14;
-    const brakeCoeff = (offRunwayDrag + brakeCmd * (mission.runwayWet ? 0.24 : 0.38)) * (s.hydPressurePsi > 1000 || ctrl.parkingBrake ? 1 : 0.35);
-    const frictionForce = Math.min(Math.abs(vGroundFwd) * MASS_KG * 8, MASS_KG * GRAVITY * brakeCoeff);
+    const offRunwayDrag = rwyCheck.onRunway ? (isDirt ? 0.055 : 0.018) : 0.14;
+    const wetPen = mission.runwayWet || s.activeWeather !== 'CLEAR';
+    const brakeCoeff =
+      (offRunwayDrag + brakeCmd * (wetPen ? 0.25 : 0.38)) *
+      (s.hydPressurePsi > 1000 || ctrl.parkingBrake ? 1 : 0.35);
+
+    // Arresting cable applies ~2.25 G crisp hydraulic stopping pull!
+    const cableForce = s.arrestingWireCaught > 0 ? MASS_KG * GRAVITY * 2.25 : 0;
+    const frictionForce = Math.min(
+      Math.abs(vGroundFwd) * MASS_KG * 9,
+      MASS_KG * GRAVITY * brakeCoeff + cableForce
+    );
     if (Math.abs(vGroundFwd) > 0.05) {
       const sign = Math.sign(vGroundFwd);
       _force.x -= _fwd.x * sign * frictionForce;
       _force.z -= _fwd.z * sign * frictionForce;
-    } else if (brakeCmd > 0.2 && Math.abs(totalThrustN) < MASS_KG * GRAVITY * 0.25) {
+    } else if ((brakeCmd > 0.2 || s.arrestingWireCaught > 0) && Math.abs(totalThrustN) < MASS_KG * GRAVITY * 0.25) {
       s.vx = 0;
       s.vz = 0;
     }

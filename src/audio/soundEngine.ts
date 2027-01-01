@@ -9,6 +9,7 @@ export class SoundEngine {
   private eng2Gain: GainNode | null = null;
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
   private alarmTimer = 0;
   public muted = false;
   private initialized = false;
@@ -62,6 +63,7 @@ export class SoundEngine {
     for (let i = 0; i < bufSize; i++) {
       data[i] = Math.random() * 2 - 1;
     }
+    this.noiseBuffer = noiseBuf;
     const noiseSrc = this.ctx.createBufferSource();
     noiseSrc.buffer = noiseBuf;
     noiseSrc.loop = true;
@@ -120,6 +122,63 @@ export class SoundEngine {
     osc.stop(t + dur);
   }
 
+  public playThunder(intensity = 0.8): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(220 + intensity * 260, t);
+    filter.frequency.exponentialRampToValueAtTime(48, t + 2.8);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.01, t);
+    g.gain.linearRampToValueAtTime(0.55 * intensity, t + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.28 * intensity, t + 0.7);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 3.1);
+
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    src.start(t);
+    src.stop(t + 3.2);
+  }
+
+  public playHailImpact(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    const baseHz = 1400 + Math.random() * 1900;
+    osc.frequency.setValueAtTime(baseHz, t);
+    osc.frequency.exponentialRampToValueAtTime(baseHz * 0.25, t + 0.022);
+    g.gain.setValueAtTime(0.11 + Math.random() * 0.08, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.025);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.028);
+  }
+
+  public playCableCatch(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    // Heavy metallic arresting cable snap & hydraulic brake whine
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(320, t);
+    osc.frequency.exponentialRampToValueAtTime(68, t + 0.65);
+    g.gain.setValueAtTime(0.42, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.75);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.8);
+  }
+
   public speakGpws(code: string): void {
     if (this.muted) return;
     const map: Record<string, string> = {
@@ -143,6 +202,10 @@ export class SoundEngine {
 
     if (code === 'CAUTION') {
       this.playBeep(740, 0.22, 'triangle', 0.25);
+      return;
+    }
+    if (code === 'CABLE_CATCH') {
+      this.playCableCatch();
       return;
     }
     if (code === 'FIRE' || code === 'PULL_UP' || code === 'WINDSHEAR') {

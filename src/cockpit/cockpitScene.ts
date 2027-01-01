@@ -1112,13 +1112,16 @@ export class CockpitScene {
       camera.updateProjectionMatrix();
     }
 
-    // Physical tactile camera vibration (stall shaker, storm, runway roll, reverse thrust)
+    // Physical tactile camera vibration: ZERO aerodynamic/hail shaking when parked stationary on ground!
     let shake = 0;
-    if (s.stallWarning || s.stalling) shake += 0.011;
-    if (s.inStormTurbulence > 0.1) shake += s.inStormTurbulence * 0.014;
-    if (s.onGround && s.groundSpeedKts > 20) {
-      shake += Math.min(0.005, (s.groundSpeedKts / 140) * 0.005);
-      if (s.controls.throttleL < -0.05) shake += 0.004;
+    if (!s.onGround) {
+      const airScale = THREE.MathUtils.clamp(s.iasKts / 110, 0, 1);
+      if (s.stallWarning || s.stalling) shake += 0.0095;
+      if (s.inStormTurbulence > 0.1) shake += s.inStormTurbulence * 0.0075 * airScale;
+      if (s.hailIntensity > 0.1) shake += 0.0014 * airScale;
+    } else if (s.groundSpeedKts > 15) {
+      shake += Math.min(0.0045, ((s.groundSpeedKts - 15) / 120) * 0.0045);
+      if (s.controls.throttleL < -0.05 || s.arrestingWireCaught > 0) shake += 0.0045;
     }
     const sx = shake > 0 ? Math.sin(s.flightTimeSec * 47) * shake : 0;
     const sy = shake > 0 ? Math.cos(s.flightTimeSec * 53) * shake : 0;
