@@ -200,6 +200,38 @@ export class SoundEngine {
     src.stop(t + 2.6);
   }
 
+  public playMetalScrape(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const t = this.ctx.currentTime;
+    // Heavy metallic impact thud + screeching high-frequency tarmac scrape!
+    const impactOsc = this.ctx.createOscillator();
+    const impactGain = this.ctx.createGain();
+    impactOsc.type = 'sawtooth';
+    impactOsc.frequency.setValueAtTime(165, t);
+    impactOsc.frequency.exponentialRampToValueAtTime(42, t + 0.35);
+    impactGain.gain.setValueAtTime(0.45, t);
+    impactGain.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+    impactOsc.connect(impactGain);
+    impactGain.connect(this.masterGain);
+    impactOsc.start(t);
+    impactOsc.stop(t + 0.4);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2400, t);
+    bp.Q.setValueAtTime(4.2, t);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.32, t);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.72);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.masterGain);
+    src.start(t);
+    src.stop(t + 0.75);
+  }
+
   public speakGpws(code: string): void {
     if (this.muted) return;
     const map: Record<string, string> = {
@@ -231,6 +263,10 @@ export class SoundEngine {
     }
     if (code === 'CATAPULT') {
       this.playCatapultLaunch();
+      return;
+    }
+    if (code === 'SCRAPE') {
+      this.playMetalScrape();
       return;
     }
     if (code === 'FIRE' || code === 'PULL_UP' || code === 'WINDSHEAR') {

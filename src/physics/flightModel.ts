@@ -472,6 +472,10 @@ export function stepFlightPhysics(
   const yawAccel = yawTorque * 1.45 + yawDamping;
 
   // 8. Ground / 3-Point Gear Physics (Pitching Carrier Deck + Catapult + Sloped Lukla Cliff + Cows!)
+  s.sparkBurstTimer = Math.max(0, s.sparkBurstTimer - dt);
+  const prevTailstrike = s.tailstrikeActive;
+  s.tailstrikeActive = false;
+
   const gearHeightM = 2.2;
   const wheelBottomY = s.y - gearHeightM;
   const rwyCheck = isOnAnyRunway(s.x, s.z, mission);
@@ -487,6 +491,9 @@ export function stepFlightPhysics(
   // Lukla Cliff end mountain rock wall collision (when landing uphill into the mountain!)
   if (onCliffFootprint && rwyCheck.rwy && (rwyCheck.rwy.slopeDeg ?? 0) > 0 && rwyCheck.alongM > rwyCheck.rwy.lengthM - 6) {
     if (s.groundSpeedKts > 16) {
+      s.sparkBurstTimer = 1.8;
+      s.sparkOrigin = 'BELLY';
+      s.pendingGpws.push('SCRAPE');
       s.crashed = true;
       s.crashReason = '冲过雪山陡坡尽头，撞上绝壁山墙！(Lukla Wall Impact)';
       return;
@@ -495,6 +502,9 @@ export function stepFlightPhysics(
 
   // Carrier stern ramp strike check
   if (onCarrierFootprint && rwyCheck.rwy && wheelBottomY < surfaceY - 3.4) {
+    s.sparkBurstTimer = 1.8;
+    s.sparkOrigin = 'BELLY';
+    s.pendingGpws.push('SCRAPE');
     s.crashed = true;
     s.crashReason = '高度过低，撞上航母舰尾装甲！(Ramp Strike)';
     return;
@@ -526,8 +536,11 @@ export function stepFlightPhysics(
   if (wheelBottomY <= groundY + 0.08) {
     // Check gear-up belly crash!
     if (s.gearPos < 0.75 && s.hasTakenOff && s.groundSpeedKts > 30) {
+      s.sparkBurstTimer = 2.0;
+      s.sparkOrigin = 'BELLY';
+      s.pendingGpws.push('SCRAPE');
       s.crashed = true;
-      s.crashReason = '起落架未放下锁死，机腹擦地坠毁！(TOO LOW GEAR)';
+      s.crashReason = '起落架未放下锁死，机腹擦地迸发火花坠毁！(TOO LOW GEAR)';
       return;
     }
 
@@ -539,16 +552,56 @@ export function stepFlightPhysics(
     // Record touchdown on first contact after being airborne
     if (!wasOnGround && s.hasTakenOff) {
       const tdVsFpm = Math.abs(s.vsFpm);
-      const crashVsLimit = onCarrierFootprint ? 1050 : onCliffFootprint ? 1000 : 920;
+      const absBankDeg = Math.abs(THREE.MathUtils.radToDeg(s.bankRad));
+      const crashVsLimit = onCarrierFootprint ? 1080 : onCliffFootprint ? 1040 : 960;
       if (tdVsFpm > crashVsLimit) {
+        s.sparkBurstTimer = 2.0;
+        s.sparkOrigin = 'GEAR';
+        s.pendingGpws.push('SCRAPE');
         s.crashed = true;
         s.crashReason = `接地垂直速度过大 (${Math.round(tdVsFpm)} fpm)，主起落架结构折损！`;
         return;
       }
-      if (Math.abs(THREE.MathUtils.radToDeg(s.bankRad)) > 14) {
+      if (absBankDeg > 16) {
+        s.sparkBurstTimer = 2.0;
+        s.sparkOrigin = s.bankRad > 0 ? 'WING_R' : 'WING_L';
+        s.pendingGpws.push('SCRAPE');
         s.crashed = true;
-        s.crashReason = `接地坡度过大 (${Math.round(Math.abs(THREE.MathUtils.radToDeg(s.bankRad)))}°)，翼尖擦地！`;
+        s.crashReason = `接地坡度过大 (${Math.round(absBankDeg)}°)，机翼猛烈擦地坠毁！`;
         return;
+      }
+
+      // Survivable Progressive Damage: Heavy Landing Gear Stress Sparks (620..crashVsLimit fpm)
+      if (tdVsFpm > 620) {
+        s.gearDamaged = true;
+        s.sparkBurstTimer = Math.max(s.sparkBurstTimer, 0.95);
+        s.sparkOrigin = 'GEAR';
+        s.pendingGpws.push('SCRAPE');
+        s.intercomMessage = '客舱惊叫：“哇啊好重一砸！轮胎和减震支柱都冒火星了！”';
+        s.intercomTimerSec = 5.0;
+        if (!s.fdmEvents.some((e) => e.text.includes('重落地起落架受损'))) {
+          s.fdmEvents.push({
+            timeSec: s.flightTimeSec,
+            category: 'PENALTY',
+            delta: -12,
+            text: `重落地 (${Math.round(tdVsFpm)} fpm) 导致起落架受损迸发火花！(幸存)`,
+          });
+        }
+      }
+
+      // Survivable Progressive Damage: Wingtip Scrape Sparks (9.5..16 deg bank)
+      if (absBankDeg > 9.5) {
+        s.sparkBurstTimer = Math.max(s.sparkBurstTimer, 0.85);
+        s.sparkOrigin = s.bankRad > 0 ? 'WING_R' : 'WING_L';
+        s.pendingGpws.push('SCRAPE');
+        if (!s.fdmEvents.some((e) => e.text.includes('翼尖擦地'))) {
+          s.fdmEvents.push({
+            timeSec: s.flightTimeSec,
+            category: 'PENALTY',
+            delta: -10,
+            text: `大坡度接地 (${Math.round(absBankDeg)}°) 翼尖擦地迸发火花！(幸存)`,
+          });
+        }
       }
 
       if (!s.touchdownRecorded) {
@@ -605,7 +658,7 @@ export function stepFlightPhysics(
 
     const baseSlopeRad = THREE.MathUtils.degToRad(slopeDeg);
     const minPitch = baseSlopeRad - THREE.MathUtils.degToRad(0.8);
-    const maxPitch = baseSlopeRad + THREE.MathUtils.degToRad(13.5);
+    const maxPitch = baseSlopeRad + THREE.MathUtils.degToRad(12.2);
     if (s.iasKts < 80) {
       s.pitchRad += (baseSlopeRad - s.pitchRad) * Math.min(1, 8 * dt);
       s.pitchRate *= Math.max(0, 1 - 10 * dt);
@@ -613,6 +666,34 @@ export function stepFlightPhysics(
       s.pitchRate += pitchAccel * dt;
       s.pitchRad = clamp(s.pitchRad + s.pitchRate * dt, minPitch, maxPitch);
       if (s.pitchRad <= minPitch + 0.001 && s.pitchRate < 0) s.pitchRate = 0;
+    }
+
+    // Tailstrike progressive damage detection (over-rotation > 10.6 deg above runway slope while rolling!)
+    const pitchOverSlopeDeg = THREE.MathUtils.radToDeg(s.pitchRad) - slopeDeg;
+    if (s.groundSpeedKts > 45 && pitchOverSlopeDeg > 10.6) {
+      s.tailstrikeActive = true;
+      s.sparkBurstTimer = Math.max(s.sparkBurstTimer, 0.25);
+      s.sparkOrigin = 'TAIL';
+      if (!prevTailstrike) {
+        s.tailstrikeCount += 1;
+        s.pendingGpws.push('SCRAPE');
+        s.intercomMessage = '乘务长惊呼：“机尾刮跑道了！拉杆太猛啦机长！！”';
+        s.intercomTimerSec = 4.5;
+        if (!s.fdmEvents.some((e) => e.text.includes('机尾擦地') && s.flightTimeSec - e.timeSec < 4)) {
+          s.fdmEvents.push({
+            timeSec: s.flightTimeSec,
+            category: 'PENALTY',
+            delta: -10,
+            text: '大仰角起降机尾擦地迸发火花！(Tailstrike)',
+          });
+        }
+      }
+    }
+
+    // Damaged landing gear keeps emitting subtle metallic strut sparks while rolling fast
+    if (s.gearDamaged && s.groundSpeedKts > 22) {
+      s.sparkBurstTimer = Math.max(s.sparkBurstTimer, 0.14);
+      s.sparkOrigin = 'GEAR';
     }
 
     // Lateral tire grip (lower on wet runway or dusty dirt country road)

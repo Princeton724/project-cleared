@@ -2,6 +2,7 @@ export type MainPwrMode = 'OFF' | 'ON' | 'APU';
 export type SpeedbrakeMode = 'RET' | 'ARMED' | 'FULL';
 export type RunwayStyle = 'AIRPORT' | 'CARRIER' | 'COUNTRY_ROAD' | 'SEA_ISLAND' | 'CLIFF_SLOPE';
 export type WeatherPreset = 'CLEAR' | 'RAIN' | 'STORM' | 'HAIL';
+export type SparkOrigin = 'TAIL' | 'GEAR' | 'BELLY' | 'WING_L' | 'WING_R';
 export type FlightPhase =
   | 'PREFLIGHT'
   | 'LINEUP'
@@ -249,6 +250,12 @@ export interface AircraftState {
   catapultState: 'NONE' | 'ARMED' | 'FIRING' | 'DONE';
   catapultTimerSec: number;
   cowsScattered: boolean;
+  // Progressive structural scrape/damage VFX state
+  tailstrikeActive: boolean;
+  tailstrikeCount: number;
+  gearDamaged: boolean;
+  sparkBurstTimer: number;
+  sparkOrigin: SparkOrigin;
   activeWeather: WeatherPreset;
   lightningFlashIntensity: number; // 0..1 screen/cockpit flash
   hailIntensity: number; // 0..1 active hail hammering intensity

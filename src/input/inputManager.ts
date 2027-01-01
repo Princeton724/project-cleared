@@ -16,6 +16,7 @@ export interface InputCallbacks {
   onToggleApproachGuides: () => void;
   onToggleAutopilot: () => void;
   onToggleAntiIce: () => void;
+  onToggleWipers: () => void;
   onCycleSpeedbrake: () => void;
   onGamepadClick: (ndcX: number, ndcY: number) => void;
   onFreelookDelta: (dx: number, dy: number) => void;
@@ -109,6 +110,7 @@ export class InputManager {
       else if (e.code === 'KeyU') this.callbacks.onToggleApproachGuides();
       else if (e.code === 'KeyO') this.callbacks.onToggleAutopilot();
       else if (e.code === 'KeyI') this.callbacks.onToggleAntiIce();
+      else if (e.code === 'KeyL') this.callbacks.onToggleWipers();
       else if (e.code === 'Slash') this.callbacks.onCycleSpeedbrake();
     });
 

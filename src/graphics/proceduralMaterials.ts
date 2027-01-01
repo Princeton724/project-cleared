@@ -494,3 +494,78 @@ export function createCountryRoadTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
+
+/**
+ * Paired PBR Roughness & Bump maps for the RJ-200 fuselage:
+ * Glossy dark glass windows (low roughness), semi-gloss painted skin, metallic lower belly & recessed panel seams!
+ */
+export function createFuselagePbrMaps(): {
+  roughnessMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const w = 1024;
+  const h = 512;
+
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = w;
+  rCanvas.height = h;
+  const rctx = rCanvas.getContext('2d')!;
+
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = w;
+  bCanvas.height = h;
+  const bctx = bCanvas.getContext('2d')!;
+
+  // Base semi-gloss painted aluminum roughness (~0.28 -> gray 72) and neutral bump (128)
+  rctx.fillStyle = 'rgb(72, 72, 72)';
+  rctx.fillRect(0, 0, w, h);
+  bctx.fillStyle = 'rgb(128, 128, 128)';
+  bctx.fillRect(0, 0, w, h);
+
+  // Lower metallic belly slightly rougher brushed metal (~0.36 -> 92)
+  rctx.fillStyle = 'rgb(92, 92, 92)';
+  rctx.fillRect(0, 0, w * 0.21, h);
+  rctx.fillRect(w * 0.79, 0, w * 0.21, h);
+
+  // Circumferential & longitudinal aircraft skin panel seams (recessed dark line in bump, rougher seam in roughness)
+  bctx.strokeStyle = 'rgb(78, 78, 78)';
+  bctx.lineWidth = 2;
+  rctx.strokeStyle = 'rgb(140, 140, 140)';
+  rctx.lineWidth = 2;
+  for (let y = 24; y < h; y += 36) {
+    bctx.beginPath();
+    bctx.moveTo(0, y);
+    bctx.lineTo(w, y);
+    bctx.stroke();
+    rctx.beginPath();
+    rctx.moveTo(0, y);
+    rctx.lineTo(w, y);
+    rctx.stroke();
+  }
+
+  // Glossy passenger windows (very low roughness = 14 -> mirror-like glass reflection!) + recessed frame bump
+  for (const cfg of [
+    { cx: w * 0.25, upDir: 1 },
+    { cx: w * 0.75, upDir: -1 },
+  ]) {
+    const winCenter = cfg.cx + cfg.upDir * 14;
+    for (let i = 0; i < 19; i++) {
+      const wy = 48 + i * 21.5;
+      rctx.fillStyle = 'rgb(14, 14, 14)';
+      rctx.beginPath();
+      rctx.roundRect(winCenter - 6, wy - 4, 12, 8, 4);
+      rctx.fill();
+
+      bctx.fillStyle = 'rgb(65, 65, 65)';
+      bctx.beginPath();
+      bctx.roundRect(winCenter - 7, wy - 4.5, 14, 9, 4);
+      bctx.fill();
+    }
+  }
+
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  const bumpMap = new THREE.CanvasTexture(bCanvas);
+  roughnessMap.anisotropy = 8;
+  bumpMap.anisotropy = 8;
+  return { roughnessMap, bumpMap };
+}

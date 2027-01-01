@@ -10,6 +10,7 @@ import { createInitialAircraftState, createFinalApproachState, stepAircraftSyste
 import { stepFlightPhysics } from './physics/flightModel';
 import { AvionicsDisplays } from './avionics/avionicsDisplays';
 import { SkyAndAtmosphere } from './graphics/skyAndAtmosphere';
+import { CinematicGradePass } from './graphics/postGrading';
 import { WeatherSystem } from './graphics/weatherSystem';
 import { ApproachGuides } from './graphics/approachGuides';
 import { WorldScene } from './cockpit/worldScene';
@@ -18,12 +19,14 @@ import { AircraftExterior } from './cockpit/aircraftExterior';
 import { InputManager } from './input/inputManager';
 import { SoundEngine } from './audio/soundEngine';
 import { GameMode, HudController } from './ui/hudController';
+import { InstantReplayRecorder } from './replay/instantReplay';
 
 class FlightGameApp {
   private canvas: HTMLCanvasElement;
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
+  private gradePass: CinematicGradePass;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
 
@@ -49,6 +52,9 @@ class FlightGameApp {
   private currentMission: MissionConfig = MISSIONS[0];
   private currentMode: GameMode = 'FUN';
   private state: AircraftState;
+  private replay = new InstantReplayRecorder();
+  private replayState: AircraftState;
+  private crashShowcaseTimer = 0;
   private inFlight = false;
   private paused = false;
   private timeScale: 1 | 2 | 4 = 1;
@@ -69,9 +75,9 @@ class FlightGameApp {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.04, 140000);
+    this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.08, 140000);
 
-    // Post-processing: selective UnrealBloom for HDR sun, runway/PAPI lights, exhaust & cockpit LEDs
+    // Post-processing: Render -> Selective HDR Bloom -> ACES Output -> Filmic Color Grading & Dithering
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
@@ -82,6 +88,8 @@ class FlightGameApp {
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
+    this.gradePass = new CinematicGradePass();
+    this.composer.addPass(this.gradePass);
 
     this.sound = new SoundEngine();
     this.sky = new SkyAndAtmosphere(this.scene, this.renderer);
@@ -101,14 +109,22 @@ class FlightGameApp {
     this.exterior = new AircraftExterior(this.scene);
 
     this.state = createInitialAircraftState(this.currentMission);
+    this.replayState = createInitialAircraftState(this.currentMission);
     this.world.loadMission(this.currentMission);
     this.guides.loadMission(this.currentMission);
     this.cockpit.setTimeOfDay(this.currentMission.timeOfDay);
     this.exterior.setTimeOfDay(this.currentMission.timeOfDay);
+    this.gradePass.setTimeOfDay(this.currentMission.timeOfDay);
 
     this.hud = new HudController({
       onSelectMission: (m, startOnFinal, mode) => this.startMission(m, startOnFinal, mode),
       onCameraPreset: (idx) => this.selectCamera(idx),
+      onSelectExteriorCamMode: (mode) => {
+        if (!this.inFlight || this.paused) return;
+        this.cockpit.setExteriorCamMode(mode, true);
+        this.hud.setExteriorCamModeState(this.cockpit.exteriorCamMode, this.cockpit.wingViewSide);
+        this.sound.playClick(1150, 0.02);
+      },
       onToggleYoke: () => this.toggleYoke(),
       onAtcAck: () => this.acknowledgeAtc(),
       onToggleMute: () => this.toggleMute(),
@@ -123,6 +139,25 @@ class FlightGameApp {
         if (next) this.startMission(next, false, this.currentMode);
       },
       onReturnMenu: () => this.returnToMenu(),
+      onStartReplay: () => this.enterReplay(),
+      onReplayTogglePlay: () => {
+        this.replay.playing = !this.replay.playing;
+        this.sound.playClick(950, 0.02);
+      },
+      onReplayToggleSpeed: () => {
+        this.replay.playbackSpeed = this.replay.playbackSpeed === 0.5 ? 1.0 : 0.5;
+        this.sound.playClick(1050, 0.02);
+      },
+      onReplayScrub: (sec) => {
+        this.replay.playing = false;
+        this.replay.cursorSec = sec;
+        this.replay.applyAt(sec, this.replayState);
+      },
+      onReplayCameraMode: (mode) => {
+        this.cockpit.setExteriorCamMode(mode, true);
+        this.sound.playClick(1150, 0.02);
+      },
+      onExitReplay: () => this.exitReplay(),
     });
 
     this.input = new InputManager(this.canvas, {
@@ -173,6 +208,10 @@ class FlightGameApp {
       },
       onToggleMute: () => this.toggleMute(),
       onTogglePause: () => {
+        if (this.replay.active) {
+          this.exitReplay();
+          return;
+        }
         if (this.inFlight && !this.debriefShown) this.togglePause();
       },
       onCycleTimeScale: () => {
@@ -194,6 +233,12 @@ class FlightGameApp {
           this.sound.playClick(860, 0.03);
         }
       },
+      onToggleWipers: () => {
+        if (this.inFlight && !this.paused) {
+          this.cockpit.windshieldRain.toggleWipers();
+          this.sound.playClick(780, 0.03);
+        }
+      },
       onCycleSpeedbrake: () => {
         if (this.inFlight && !this.paused) {
           const order: Array<'RET' | 'ARMED' | 'FULL'> = ['RET', 'ARMED', 'FULL'];
@@ -204,9 +249,17 @@ class FlightGameApp {
       },
       onGamepadClick: (ndcX, ndcY) => this.triggerRaycastClickAt(ndcX, ndcY),
       onFreelookDelta: (dx, dy) => {
-        if (this.inFlight && !this.paused) this.cockpit.addFreelook(dx, dy);
+        if ((this.inFlight && !this.paused) || this.replay.active) this.cockpit.addFreelook(dx, dy);
       },
-      onResetFreelook: () => this.cockpit.resetFreelook(),
+      onResetFreelook: () => {
+        if ((this.inFlight && !this.paused && this.cockpit.isExteriorView) || this.replay.active) {
+          const nextMode = this.cockpit.cycleExteriorCamMode();
+          this.hud.setExteriorCamModeState(nextMode, this.cockpit.wingViewSide);
+          this.sound.playClick(1150, 0.02);
+        } else {
+          this.cockpit.resetFreelook();
+        }
+      },
     });
 
     this.bindCockpitPointerEvents();
@@ -222,6 +275,8 @@ class FlightGameApp {
     this.currentMission = mission;
     this.currentMode = mode;
     this.state = startOnFinal ? createFinalApproachState(mission) : createInitialAircraftState(mission);
+    this.replay.clear();
+    this.crashShowcaseTimer = 0;
     this.world.loadMission(mission);
     this.guides.loadMission(mission);
     // Fun mode enables 3D Approach Gates by default; Hardcore mode defaults to pure instruments!
@@ -230,6 +285,7 @@ class FlightGameApp {
     this.hud.setGuidesState(defaultGuides);
     this.cockpit.setTimeOfDay(mission.timeOfDay);
     this.exterior.setTimeOfDay(mission.timeOfDay);
+    this.gradePass.setTimeOfDay(mission.timeOfDay);
     this.selectCamera(0);
     this.input.toggleVirtualYoke(false);
     this.inFlight = true;
@@ -241,12 +297,31 @@ class FlightGameApp {
   }
 
   private returnToMenu(): void {
+    this.replay.stopReplay();
     this.inFlight = false;
     this.paused = false;
+    this.crashShowcaseTimer = 0;
     this.setTimeScale(1);
     this.input.toggleVirtualYoke(false);
     this.tooltipEl.classList.add('hidden');
     this.hud.showMenu();
+  }
+
+  private enterReplay(): void {
+    if (!this.replay.startReplay()) return;
+    // Clone base state structure for safe replay scrubbing
+    this.replayState = JSON.parse(JSON.stringify(this.state)) as AircraftState;
+    this.replay.applyAt(0, this.replayState);
+    this.cockpit.setCameraPreset(4);
+    this.cockpit.setExteriorCamMode('FLYBY', false);
+    this.hud.setReplayModeUi(true);
+    this.sound.playClick(1100, 0.03);
+  }
+
+  private exitReplay(): void {
+    this.replay.stopReplay();
+    this.hud.setReplayModeUi(false);
+    this.sound.playClick(900, 0.03);
   }
 
   private togglePause(force?: boolean): void {
@@ -282,6 +357,9 @@ class FlightGameApp {
   private selectCamera(idx: number): void {
     this.cockpit.setCameraPreset(idx);
     this.hud.setActiveCameraBtn(idx);
+    if (idx === 4) {
+      this.hud.setExteriorCamModeState(this.cockpit.exteriorCamMode, this.cockpit.wingViewSide);
+    }
     this.sound.playClick(1200, 0.015);
   }
 
@@ -342,6 +420,7 @@ class FlightGameApp {
       if (!this.inFlight || this.input.virtualYokeActive || this.cockpit.isExteriorView) {
         this.tooltipEl.classList.add('hidden');
         this.hoveredCtrl = null;
+        this.cockpit.setHoveredControl(null);
         return;
       }
 
@@ -357,6 +436,7 @@ class FlightGameApp {
       updateNdc(e);
       const ctrl = this.findInteractiveAt(this.mouseNdc.x, this.mouseNdc.y);
       this.hoveredCtrl = ctrl;
+      this.cockpit.setHoveredControl(ctrl ? ctrl.id : null);
       if (ctrl) {
         this.canvas.style.cursor = 'pointer';
         this.renderTooltip(ctrl, e.clientX, e.clientY);
@@ -391,9 +471,9 @@ class FlightGameApp {
     this.canvas.addEventListener(
       'wheel',
       (e) => {
-        if (!this.inFlight) return;
+        if (!this.inFlight && !this.replay.active) return;
         const dir = e.deltaY < 0 ? 1 : -1;
-        if (this.cockpit.isExteriorView) {
+        if (this.cockpit.isExteriorView || this.replay.active) {
           e.preventDefault();
           this.cockpit.zoomExterior(dir);
           return;
@@ -437,6 +517,27 @@ class FlightGameApp {
     const flightInput = this.input.poll(rawDt);
     this.hud.updateGamepadStatus(this.input.gamepadConnected, this.input.gamepadName);
 
+    if (this.replay.active) {
+      // 15-Second Exterior Instant Replay Playback Loop!
+      this.replay.step(rawDt, this.replayState);
+      this.hud.updateReplayUi(
+        this.replay.cursorSec,
+        this.replay.durationSec,
+        this.replay.playing,
+        this.replay.playbackSpeed,
+        this.cockpit.exteriorCamMode
+      );
+      const repDt = this.replay.playing ? rawDt * this.replay.playbackSpeed : 0;
+      this.world.update(this.replayState, this.currentMission, repDt);
+      this.cockpit.update(this.replayState, this.currentMission, this.camera, rawDt);
+      this.exterior.update(this.replayState, this.currentMission, true, repDt);
+      this.weather.update(this.replayState, this.camera, repDt);
+      this.guides.update(this.replayState, this.currentMission, this.camera, false);
+      this.composer.render();
+      requestAnimationFrame((t) => this.loop(t));
+      return;
+    }
+
     if (this.inFlight && !this.paused) {
       // Auto-drop cruise fast-forward back to 1x on failure precursor, low AGL, stall, or approach!
       if (this.timeScale > 1) {
@@ -455,27 +556,44 @@ class FlightGameApp {
       }
 
       // Fixed 120 Hz Physics & Systems Stepping (scaled cleanly by timeScale 1x/2x/4x)
-      this.physicsAccumulator += rawDt * this.timeScale;
-      let steps = 0;
-      const maxSteps = 8 * this.timeScale;
-      while (this.physicsAccumulator >= this.FIXED_DT && steps < maxSteps) {
-        stepFlightPhysics(this.state, flightInput, this.currentMission, this.FIXED_DT);
-        stepAircraftSystems(this.state, this.currentMission, this.FIXED_DT);
-        this.physicsAccumulator -= this.FIXED_DT;
-        steps++;
+      if (!this.state.crashed && !this.state.completed) {
+        this.physicsAccumulator += rawDt * this.timeScale;
+        let steps = 0;
+        const maxSteps = 8 * this.timeScale;
+        while (this.physicsAccumulator >= this.FIXED_DT && steps < maxSteps) {
+          stepFlightPhysics(this.state, flightInput, this.currentMission, this.FIXED_DT);
+          stepAircraftSystems(this.state, this.currentMission, this.FIXED_DT);
+          this.physicsAccumulator -= this.FIXED_DT;
+          steps++;
+        }
+        this.replay.record(this.state, rawDt * this.timeScale);
+      } else if (this.state.crashed && !this.debriefShown) {
+        // Dramatic 1.35s exterior impact/sparks showcase before popping up the debrief modal!
+        if (this.crashShowcaseTimer === 0) {
+          this.selectCamera(4);
+          this.cockpit.setExteriorCamMode('CHASE', false);
+          this.setTimeScale(1);
+        }
+        this.crashShowcaseTimer += rawDt;
+        this.state.sparkBurstTimer = Math.max(0, this.state.sparkBurstTimer - rawDt);
+        if (this.crashShowcaseTimer < 0.75) {
+          this.replay.record(this.state, rawDt);
+        }
       }
 
       this.sound.update(this.state, rawDt);
       this.hud.updateInFlight(this.state, this.currentMission, flightInput, this.cockpit.isExteriorView);
 
-      // Check Mission End / Crash -> Show Blackbox FDM Debrief
-      if ((this.state.completed || this.state.crashed) && !this.debriefShown) {
+      // Check Mission End / Crash -> Show Blackbox FDM Debrief (with 1.35s grace showcase on crash)
+      const readyForDebrief =
+        this.state.completed || (this.state.crashed && this.crashShowcaseTimer >= 1.35);
+      if (readyForDebrief && !this.debriefShown) {
         this.debriefShown = true;
         this.setTimeScale(1);
         this.input.toggleVirtualYoke(false);
         this.tooltipEl.classList.add('hidden');
         const report = buildFdmReport(this.state, this.currentMission);
-        this.hud.showDebrief(report, this.currentMission);
+        this.hud.showDebrief(report, this.currentMission, this.replay.hasClip);
       }
     }
 
@@ -483,7 +601,7 @@ class FlightGameApp {
     const visDt = this.paused ? 0 : rawDt;
     this.avionics.update(this.state, this.currentMission);
     this.world.update(this.state, this.currentMission, visDt);
-    this.cockpit.update(this.state, this.camera, visDt);
+    this.cockpit.update(this.state, this.currentMission, this.camera, visDt);
     this.exterior.update(this.state, this.currentMission, this.cockpit.isExteriorView, visDt);
     this.weather.update(this.state, this.camera, visDt);
     this.guides.update(this.state, this.currentMission, this.camera, this.inFlight && !this.debriefShown);

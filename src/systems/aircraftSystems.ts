@@ -86,6 +86,11 @@ export function createInitialAircraftState(mission: MissionConfig): AircraftStat
     catapultState: dep.style === 'CARRIER' ? 'ARMED' : 'NONE',
     catapultTimerSec: 0,
     cowsScattered: false,
+    tailstrikeActive: false,
+    tailstrikeCount: 0,
+    gearDamaged: false,
+    sparkBurstTimer: 0,
+    sparkOrigin: 'TAIL',
     activeWeather: mission.weather,
     lightningFlashIntensity: 0,
     hailIntensity: mission.weather === 'HAIL' ? 1 : 0,
@@ -770,6 +775,12 @@ function rebuildEicas(s: AircraftState): void {
 
   if (s.engines[1].firePrecursor && !s.engines[1].onFire) {
     msgs.push({ level: 'CAUT', text: 'ENG 2 OIL TEMP HIGH (先兆)' });
+  }
+  if (s.gearDamaged) {
+    msgs.push({ level: 'CAUT', text: 'LDG GEAR STRUCT DAMAGE' });
+  }
+  if (s.tailstrikeCount > 0) {
+    msgs.push({ level: 'CAUT', text: 'AFT FUSELAGE TAILSTRIKE' });
   }
   if (s.pitotIced) {
     msgs.push({ level: 'CAUT', text: 'PITOT/ICE — ON ANTI-ICE(2)' });

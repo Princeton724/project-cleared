@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AircraftState, FdmReport, FlightInput, FlightPhase, MissionConfig, RunwayStyle, WeatherPreset } from '../core/types';
+import { ExteriorCamMode } from '../cockpit/cockpitScene';
 import { buildCustomSandboxMission, MISSIONS, SandboxOptions } from '../scenarios/missions';
 
 const WEATHER_LABELS: Record<WeatherPreset, string> = {
@@ -29,6 +30,7 @@ export type GameMode = 'FUN' | 'HARDCORE';
 export interface HudCallbacks {
   onSelectMission: (mission: MissionConfig, startOnFinal: boolean, mode: GameMode) => void;
   onCameraPreset: (idx: number) => void;
+  onSelectExteriorCamMode: (mode: ExteriorCamMode) => void;
   onToggleYoke: () => void;
   onAtcAck: () => void;
   onToggleMute: () => void;
@@ -40,6 +42,12 @@ export interface HudCallbacks {
   onRetry: () => void;
   onNextMission: () => void;
   onReturnMenu: () => void;
+  onStartReplay: () => void;
+  onReplayTogglePlay: () => void;
+  onReplayToggleSpeed: () => void;
+  onReplayScrub: (sec: number) => void;
+  onReplayCameraMode: (mode: ExteriorCamMode) => void;
+  onExitReplay: () => void;
 }
 
 export class HudController {
@@ -67,8 +75,11 @@ export class HudController {
   private tgVal = document.getElementById('tg-val')!;
 
   private extHud = document.getElementById('ext-hud')!;
+  private extHorizonWrap = document.getElementById('ext-horizon-wrap')!;
   private extHorizonLine = document.getElementById('ext-horizon-line')!;
   private extCallout = document.getElementById('ext-callout')!;
+  private extHint = document.getElementById('ext-hint')!;
+  private extCamBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.ext-cam-btn'));
 
   private atcBar = document.getElementById('atc-bar')!;
   private atcText = document.getElementById('atc-text')!;
@@ -102,6 +113,13 @@ export class HudController {
   private debriefMetrics = document.getElementById('debrief-metrics')!;
   private debriefEvents = document.getElementById('debrief-events')!;
   private btnNextMission = document.getElementById('btn-next-mission')!;
+  private btnWatchReplay = document.getElementById('btn-watch-replay') as HTMLButtonElement;
+  private replayBar = document.getElementById('replay-bar')!;
+  private replayTimeEl = document.getElementById('replay-time')!;
+  private replayScrubber = document.getElementById('replay-scrubber') as HTMLInputElement;
+  private btnReplayPlay = document.getElementById('btn-replay-play')!;
+  private btnReplaySpeed = document.getElementById('btn-replay-speed')!;
+  private replayCamBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.replay-cam-btn'));
 
   // Telemetry refs
   private elIas = document.getElementById('hud-ias')!;
@@ -201,6 +219,13 @@ export class HudController {
       });
     });
 
+    this.extCamBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = (btn.dataset.extcam ?? 'CHASE') as ExteriorCamMode;
+        this.callbacks.onSelectExteriorCamMode(mode);
+      });
+    });
+
     this.qrhTabBtns[0].addEventListener('click', () => this.setQrhTab('checklist'));
     this.qrhTabBtns[1].addEventListener('click', () => this.setQrhTab('emergency'));
     this.qrhTabBtns[2].addEventListener('click', () => this.setQrhTab('controls'));
@@ -209,6 +234,19 @@ export class HudController {
     document.getElementById('btn-retry')!.addEventListener('click', () => this.callbacks.onRetry());
     this.btnNextMission.addEventListener('click', () => this.callbacks.onNextMission());
     document.getElementById('btn-debrief-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
+    this.btnWatchReplay.addEventListener('click', () => this.callbacks.onStartReplay());
+    this.btnReplayPlay.addEventListener('click', () => this.callbacks.onReplayTogglePlay());
+    this.btnReplaySpeed.addEventListener('click', () => this.callbacks.onReplayToggleSpeed());
+    this.replayScrubber.addEventListener('input', () => {
+      this.callbacks.onReplayScrub(Number(this.replayScrubber.value));
+    });
+    this.replayCamBtns.forEach((b) => {
+      b.addEventListener('click', () => {
+        const mode = (b.dataset.rcam ?? 'FLYBY') as ExteriorCamMode;
+        this.callbacks.onReplayCameraMode(mode);
+      });
+    });
+    document.getElementById('btn-replay-exit')!.addEventListener('click', () => this.callbacks.onExitReplay());
 
     const readSandboxOpts = (): SandboxOptions => ({
       depStyle: (document.getElementById('sb-dep') as HTMLSelectElement).value as RunwayStyle,
@@ -252,6 +290,7 @@ export class HudController {
     this.extHud.classList.add('hidden');
     this.qrhPanel.classList.add('hidden');
     this.intercomToast.classList.add('hidden');
+    this.replayBar.classList.add('hidden');
     this.lightningFlashEl.style.opacity = '0';
     this.frostOverlayEl.style.opacity = '0';
   }
@@ -264,11 +303,51 @@ export class HudController {
     this.bottomHud.classList.remove('hidden');
     this.guidanceCard.classList.remove('hidden');
     this.throttleGauge.classList.remove('hidden');
+    this.replayBar.classList.add('hidden');
     this.lastGuidanceUpdate = 0;
+  }
+
+  public setReplayModeUi(active: boolean): void {
+    this.replayBar.classList.toggle('hidden', !active);
+    this.debriefOverlay.classList.toggle('hidden', active);
+    this.topHud.classList.toggle('hidden', active);
+    this.bottomHud.classList.toggle('hidden', active);
+    this.guidanceCard.classList.toggle('hidden', active);
+    this.throttleGauge.classList.toggle('hidden', active);
+    this.extHud.classList.add('hidden');
+    this.qrhPanel.classList.add('hidden');
+  }
+
+  public updateReplayUi(
+    cursorSec: number,
+    durationSec: number,
+    playing: boolean,
+    speed: 0.5 | 1.0,
+    camMode: ExteriorCamMode
+  ): void {
+    this.replayTimeEl.textContent = `${cursorSec.toFixed(1).padStart(4, '0')}s / ${durationSec.toFixed(1)}s`;
+    this.replayScrubber.max = durationSec.toFixed(2);
+    this.replayScrubber.value = cursorSec.toFixed(2);
+    this.btnReplayPlay.textContent = playing ? '暂停' : '播放';
+    this.btnReplaySpeed.textContent = speed === 0.5 ? '0.5× 慢放' : '1.0× 正常';
+    this.replayCamBtns.forEach((b) => b.classList.toggle('active', b.dataset.rcam === camMode));
   }
 
   public setActiveCameraBtn(idx: number): void {
     this.camBtns.forEach((b, i) => b.classList.toggle('active', i === idx));
+  }
+
+  public setExteriorCamModeState(mode: ExteriorCamMode, wingSide: -1 | 1 = -1): void {
+    this.extCamBtns.forEach((b) => b.classList.toggle('active', b.dataset.extcam === mode));
+    this.extHorizonWrap.classList.toggle('hidden', mode !== 'CHASE');
+    if (mode === 'CHASE') {
+      this.extHint.textContent = '追尾环绕 · 右键 360° 环绕 · 滚轮缩放 · V 切换机位 · 1 返回驾驶舱';
+    } else if (mode === 'WING') {
+      const seat = wingSide === -1 ? '左舷 14A' : '右舷 14F';
+      this.extHint.textContent = `客舱舷窗 (${seat}) · 再点按钮切左右舷 · 右键环视 · 滚轮变焦 · V 切换机位`;
+    } else {
+      this.extHint.textContent = '塔台/舰岛长焦追拍 · 滚轮拉近焦距 · V 切换机位 · 1 返回驾驶舱';
+    }
   }
 
   public setYokeBtnState(hidden: boolean): void {
@@ -701,11 +780,13 @@ export class HudController {
     }
   }
 
-  public showDebrief(report: FdmReport, mission: MissionConfig): void {
+  public showDebrief(report: FdmReport, mission: MissionConfig, hasReplayClip = false): void {
     this.debriefOverlay.classList.remove('hidden');
+    this.replayBar.classList.add('hidden');
     this.qrhPanel.classList.add('hidden');
     this.intercomToast.classList.add('hidden');
     this.extHud.classList.add('hidden');
+    this.btnWatchReplay.classList.toggle('hidden', !hasReplayClip);
 
     this.debriefTitle.textContent = report.crashed ? '航班事故调查报告' : `${mission.title} — 圆满停稳`;
     this.debriefSubtitle.textContent = report.crashed

@@ -98,14 +98,19 @@
         <div class="tg-keys">R / F</div>
       </div>
 
-      <!-- Exterior 3D Chase View Minimal Aviation HUD -->
+      <!-- Exterior 3D Multi-Camera Minimal Aviation HUD -->
       <div id="ext-hud" class="ext-hud hidden">
-        <div class="ext-horizon-wrap">
+        <div id="ext-horizon-wrap" class="ext-horizon-wrap">
           <div id="ext-horizon-line" class="ext-horizon-line"></div>
           <div class="ext-center-mark"></div>
         </div>
         <div id="ext-callout" class="ext-callout hidden"></div>
-        <div class="ext-hint">外部 3D 机位 · 右键 360° 环绕 · 滚轮缩放 · 按 1 返回驾驶舱</div>
+        <div class="ext-cam-bar">
+          <button data-extcam="CHASE" class="ext-cam-btn active">追尾环绕</button>
+          <button data-extcam="WING" class="ext-cam-btn">客舱舷窗</button>
+          <button data-extcam="FLYBY" class="ext-cam-btn">塔台追拍</button>
+        </div>
+        <div id="ext-hint" class="ext-hint">追尾环绕 · 右键 360° 环绕 · 滚轮缩放 · V 切换机位 · 1 返回驾驶舱</div>
       </div>
 
       <!-- Cabin Intercom Toast -->
@@ -315,11 +320,32 @@
           <div id="debrief-events" class="debrief-events"></div>
 
           <div class="debrief-actions">
+            <button id="btn-watch-replay" class="secondary-btn accent-border">观看 15 秒落地回放</button>
             <button id="btn-retry-final" class="primary-btn">从五边重试 (3.4 NM)</button>
             <button id="btn-retry" class="secondary-btn">从头重飞</button>
-            <button id="btn-next-mission" class="secondary-btn accent-border">下一航线</button>
+            <button id="btn-next-mission" class="secondary-btn">下一航线</button>
             <button id="btn-debrief-menu" class="ghost-btn">返回菜单</button>
           </div>
+        </div>
+      </div>
+
+      <!-- 15-Second Instant Replay Cinema Dock -->
+      <div id="replay-bar" class="replay-bar hidden">
+        <div class="replay-row-top">
+          <div class="replay-badge"><span class="replay-dot"></span>INSTANT REPLAY</div>
+          <div id="replay-time" class="replay-time">00.0s / 15.0s</div>
+          <div class="replay-cam-pills">
+            <button data-rcam="FLYBY" class="replay-cam-btn active">塔台追拍</button>
+            <button data-rcam="CHASE" class="replay-cam-btn">追尾环绕</button>
+            <button data-rcam="WING" class="replay-cam-btn">客舱舷窗</button>
+          </div>
+        </div>
+        <input id="replay-scrubber" class="replay-scrubber" type="range" min="0" max="15" step="0.02" value="0" />
+        <div class="replay-controls">
+          <button id="btn-replay-play" class="hud-btn">暂停</button>
+          <button id="btn-replay-speed" class="hud-btn mono-btn">0.5× 慢放</button>
+          <span class="replay-tip">右键环绕 / 滚轮变焦</span>
+          <button id="btn-replay-exit" class="primary-btn replay-exit-btn">返回结算报告</button>
         </div>
       </div>
     </div>

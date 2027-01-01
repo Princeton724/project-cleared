@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { AircraftState, MissionConfig } from '../core/types';
 import { AvionicsDisplays } from '../avionics/avionicsDisplays';
 import { createBrushedMetalTexture, createCockpitGrainTexture } from '../graphics/proceduralMaterials';
+import { WindshieldRainSystem } from '../graphics/windshieldRain';
 
 export interface InteractiveControl {
   id: string;
@@ -20,6 +21,8 @@ export interface CameraPreset {
   lookAt: THREE.Vector3;
   fov: number;
 }
+
+export type ExteriorCamMode = 'CHASE' | 'WING' | 'FLYBY';
 
 export const CAMERA_PRESETS: CameraPreset[] = [
   {
@@ -79,6 +82,31 @@ function makeLabelTexture(
   return tex;
 }
 
+/**
+ * Generates a velvety linear/radial ambient occlusion contact shadow texture for cockpit recesses
+ */
+function makeContactAoTexture(radial = false): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  if (radial) {
+    const g = ctx.createRadialGradient(64, 64, 14, 64, 64, 62);
+    g.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+    g.addColorStop(0.55, 'rgba(0, 0, 0, 0.34)');
+    g.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+    ctx.fillStyle = g;
+  } else {
+    const g = ctx.createLinearGradient(0, 0, 0, 128);
+    g.addColorStop(0, 'rgba(0, 0, 0, 0.80)');
+    g.addColorStop(0.38, 'rgba(0, 0, 0, 0.38)');
+    g.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+    ctx.fillStyle = g;
+  }
+  ctx.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
 export class CockpitScene {
   public root = new THREE.Group();
   public interactives: InteractiveControl[] = [];
@@ -121,18 +149,33 @@ export class CockpitScene {
   private domeLight!: THREE.PointLight;
   private floodLight!: THREE.PointLight;
 
-  // Camera state (0..3 inside cockpit, 4 = exterior 3D chase/orbit)
+  // Windshield Rain Shader + 3D Animated Wipers + 3D Hover Highlight
+  public windshieldRain = new WindshieldRainSystem();
+  private wiperPivotL = new THREE.Group();
+  private wiperPivotR = new THREE.Group();
+  private wiperLedMat!: THREE.MeshBasicMaterial;
+  private hoveredId: string | null = null;
+  private prevHoveredMeshes: Array<{ mat: THREE.MeshStandardMaterial; origEmissive: number }> = [];
+
+  // Camera state (0..3 inside cockpit, 4 = exterior 3D multi-cam)
   public activePresetIdx = 0;
+  public exteriorCamMode: ExteriorCamMode = 'CHASE';
+  public wingViewSide: -1 | 1 = -1; // -1 = left window (14A), 1 = right window (14F)
   private curCamPos = CAMERA_PRESETS[0].pos.clone();
   private curCamLook = CAMERA_PRESETS[0].lookAt.clone();
   private curFov = CAMERA_PRESETS[0].fov;
   public freelookYaw = 0;
   public freelookPitch = 0;
-  public exteriorOrbitYaw = 0; // radians around aircraft tail
+  public exteriorOrbitYaw = 0; // radians around aircraft tail (or wing window pan)
   public exteriorOrbitPitch = 0.24; // slight look-down angle
-  public exteriorDistance = 28; // meters behind aircraft
+  public exteriorDistance = 28; // meters behind aircraft (CHASE)
+  private wingFov = 58;
+  private flybyZoomBias = 0; // user scroll zoom offset in FLYBY
   private smoothChasePos = new THREE.Vector3();
   private chaseInitialized = false;
+  private flybyCamPos = new THREE.Vector3();
+  private flybyInitialized = false;
+  private flybySideSign: -1 | 1 = 1;
 
   private onControlActuated: () => void;
 
@@ -203,48 +246,139 @@ export class CockpitScene {
     this.floodLight.position.set(-0.22, 0.42, -0.32);
     this.root.add(this.floodLight);
 
-    // --- 1. Cockpit Shell: Floor, Side Walls, Windshield Frame + Subtle Tinted Glass, Rudder Pedals ---
+    // --- 1. Cockpit Shell: Floor, Open Side-Window Ledges, Curved Armored Pillars & Animated Wipers ---
     const floor = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.06, 2.2), trimBlack);
     floor.position.set(0, -0.45, 0.1);
     floor.receiveShadow = true;
     this.root.add(floor);
 
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.6, 2.2), darkMetal);
-    leftWall.position.set(-1.02, 0.35, 0.1);
-    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.6, 2.2), darkMetal);
-    rightWall.position.set(1.02, 0.35, 0.1);
+    // Lower side console ledges (below y=0.42 so LEFT & RIGHT SIDE WINDOWS open directly onto the wings!)
+    const leftLowerWall = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.86, 2.1), darkMetal);
+    leftLowerWall.position.set(-1.02, -0.02, 0.1);
+    const rightLowerWall = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.86, 2.1), darkMetal);
+    rightLowerWall.position.set(1.02, -0.02, 0.1);
+
+    // Side window armrests + rear cockpit bulkhead + upper side window frames
+    const leftSill = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.055, 1.8), glareDark);
+    leftSill.position.set(-0.98, 0.42, 0.05);
+    const rightSill = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.055, 1.8), glareDark);
+    rightSill.position.set(0.98, 0.42, 0.05);
+
+    const leftUpperRail = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.08, 1.75), glareDark);
+    leftUpperRail.position.set(-0.98, 1.18, 0.15);
+    const rightUpperRail = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.08, 1.75), glareDark);
+    rightUpperRail.position.set(0.98, 1.18, 0.15);
+
+    const leftRearPost = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.82, 0.36), darkMetal);
+    leftRearPost.position.set(-1.00, 0.80, 0.92);
+    const rightRearPost = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.82, 0.36), darkMetal);
+    rightRearPost.position.set(1.00, 0.80, 0.92);
+
     const ceilingRear = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.06, 1.3), glareDark);
     ceilingRear.position.set(0, 1.24, 0.45);
-    this.root.add(leftWall, rightWall, ceilingRear);
+    this.root.add(
+      leftLowerWall,
+      rightLowerWall,
+      leftSill,
+      rightSill,
+      leftUpperRail,
+      rightUpperRail,
+      leftRearPost,
+      rightRearPost,
+      ceilingRear
+    );
 
-    // Armored windshield pillars & top arch
-    const centerPillar = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.90, 0.085), glareDark);
+    // Subtle tinted side window glass (keeps wings & engines crystal clear outside!)
+    const sideGlassMat = new THREE.MeshStandardMaterial({
+      color: 0x9ec8e8,
+      transparent: true,
+      opacity: 0.045,
+      roughness: 0.06,
+      metalness: 0.85,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const leftSideGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.48, 0.72), sideGlassMat);
+    leftSideGlass.rotation.y = Math.PI / 2;
+    leftSideGlass.position.set(-0.98, 0.80, 0.06);
+    const rightSideGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.48, 0.72), sideGlassMat);
+    rightSideGlass.rotation.y = -Math.PI / 2;
+    rightSideGlass.position.set(0.98, 0.80, 0.06);
+    this.root.add(leftSideGlass, rightSideGlass);
+
+    // First-Officer contoured seat headrest silhouette on right for cabin depth
+    const foSeatBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.58, 0.09), trimBlack);
+    foSeatBack.position.set(0.44, 0.14, 0.58);
+    foSeatBack.rotation.x = -0.14;
+    const foHeadrest = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.10, 6, 12), glareDark);
+    foHeadrest.rotation.z = Math.PI / 2;
+    foHeadrest.position.set(0.44, 0.50, 0.62);
+    this.root.add(foSeatBack, foHeadrest);
+
+    // Armored windshield pillars & curved top arch
+    const centerPillar = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.90, 0.088), glareDark);
     centerPillar.position.set(0, 0.82, -0.82);
     centerPillar.rotation.x = 0.36;
     centerPillar.castShadow = true;
-    const leftPillar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.90, 0.09), glareDark);
+    const leftPillar = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.90, 0.09), glareDark);
     leftPillar.position.set(-0.96, 0.82, -0.68);
     leftPillar.rotation.x = 0.36;
-    const rightPillar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.90, 0.09), glareDark);
+    const rightPillar = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.90, 0.09), glareDark);
     rightPillar.position.set(0.96, 0.82, -0.68);
     rightPillar.rotation.x = 0.36;
-    const topWindshieldBar = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.08, 0.10), glareDark);
+    const topWindshieldBar = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.08, 0.11), glareDark);
     topWindshieldBar.position.set(0, 1.18, -0.64);
     this.root.add(centerPillar, leftPillar, rightPillar, topWindshieldBar);
 
-    // Subtle reflective windshield glass (very low opacity so exterior stays crystal clear!)
-    const glassPaneMat = new THREE.MeshStandardMaterial({
-      color: 0xaad4f5,
-      transparent: true,
-      opacity: 0.055,
-      roughness: 0.05,
-      metalness: 0.88,
-      depthWrite: false,
-    });
-    const frontGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.88, 0.78), glassPaneMat);
+    // Front Windshield Glass driven by Procedural GLSL Raindrop & Wiper Clearing Shader!
+    const frontGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.90, 0.80), this.windshieldRain.material);
     frontGlass.position.set(0, 0.82, -0.80);
     frontGlass.rotation.x = 0.36;
+    frontGlass.renderOrder = 5;
     this.root.add(frontGlass);
+
+    // Pair of 3D Metallic Windshield Wiper Arms synced to the Rain Shader!
+    const wiperFrame = new THREE.Group();
+    wiperFrame.position.set(0, 0.82, -0.818);
+    wiperFrame.rotation.x = 0.36;
+    const buildWiperArm = (pivot: THREE.Group, xPos: number, dir: -1 | 1) => {
+      pivot.position.set(xPos, -0.36, 0);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.025, 10), trimBlack);
+      hub.rotation.x = Math.PI / 2;
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.011, 0.012), trimBlack);
+      arm.position.set(dir * 0.28, 0.02, 0);
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.008, 0.016), brushedMetal);
+      blade.position.set(dir * 0.38, 0.015, 0.004);
+      pivot.add(hub, arm, blade);
+      wiperFrame.add(pivot);
+    };
+    buildWiperArm(this.wiperPivotL, -0.08, -1);
+    buildWiperArm(this.wiperPivotR, 0.08, 1);
+    this.root.add(wiperFrame);
+
+    // Clickable Wiper Toggle Switch neatly placed at center post base (shortcut L)
+    const wiperSwGroup = new THREE.Group();
+    wiperSwGroup.position.set(0.32, 0.43, -0.62);
+    const wiperBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.082, 0.056, 0.028),
+      new THREE.MeshStandardMaterial({ map: makeLabelTexture('WIPER\n(L)', '#1e293b', '#f8fafc', 128, 84, 24) })
+    );
+    this.wiperLedMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const wiperLed = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.011, 0.032), this.wiperLedMat);
+    wiperLed.position.set(0, -0.02, 0.002);
+    wiperSwGroup.add(wiperBody, wiperLed);
+    this.root.add(wiperSwGroup);
+    this.addInteractive({
+      id: 'wiper_switch',
+      mesh: wiperSwGroup,
+      title: '风挡雨刷开关 WIPER (快捷键 L)',
+      hint: '左键点击：开启 / 关闭前风挡电动雨刷',
+      getStateText: () => (this.windshieldRain.wipersOn ? '🔵 雨刷已开启 (AUTO/ON)' : '已关闭 (OFF)'),
+      onClick: () => {
+        this.windshieldRain.toggleWipers();
+        this.onControlActuated();
+      },
+    });
 
     // Metallic rudder pedals in captain footwell
     for (const px of [-0.56, -0.34]) {
@@ -260,39 +394,84 @@ export class CockpitScene {
     noseHood.rotation.x = 0.14;
     this.root.add(noseHood);
 
-    // --- 2. Main Instrument Panel with Recessed Beveled Screen Frames ---
+    // --- 2. Main Instrument Panel with Rounded Beveled Leatherette Glareshield Coaming ---
     const mainPanel = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.58, 0.12), panelGray);
     mainPanel.position.set(0, 0.14, -0.84);
     mainPanel.rotation.x = -0.18;
     mainPanel.receiveShadow = true;
     this.root.add(mainPanel);
 
-    // Glare shield padded leatherette coaming
-    const glareShield = new THREE.Mesh(new THREE.BoxGeometry(2.00, 0.11, 0.38), glareDark);
+    // Sculpted Curved Beveled Glareshield (replaces sharp box!)
+    const glareShape = new THREE.Shape();
+    glareShape.moveTo(-0.98, -0.045);
+    glareShape.lineTo(0.98, -0.045);
+    glareShape.quadraticCurveTo(1.01, 0.045, 0.88, 0.055);
+    glareShape.quadraticCurveTo(0, 0.085, -0.88, 0.055);
+    glareShape.quadraticCurveTo(-1.01, 0.045, -0.98, -0.045);
+    const glareGeo = new THREE.ExtrudeGeometry(glareShape, {
+      depth: 0.36,
+      bevelEnabled: true,
+      bevelThickness: 0.018,
+      bevelSize: 0.015,
+      bevelSegments: 4,
+    });
+    glareGeo.translate(0, 0, -0.18);
+    const glareShield = new THREE.Mesh(glareGeo, glareDark);
     glareShield.position.set(0, 0.445, -0.78);
     glareShield.castShadow = true;
     glareShield.receiveShadow = true;
     this.root.add(glareShield);
 
-    // 3 High-Res Avionics Displays (PFD, ND, EICAS) with recessed metallic frames
+    const linearAoTex = makeContactAoTexture(false);
+    const radialAoTex = makeContactAoTexture(true);
+    const aoLinearMat = new THREE.MeshBasicMaterial({
+      map: linearAoTex,
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+    });
+    const aoRadialMat = new THREE.MeshBasicMaterial({
+      map: radialAoTex,
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+    });
+
+    // Soft downward shadow cast by glare-shield overhang onto the main instrument face
+    const glareAo = new THREE.Mesh(new THREE.PlaneGeometry(1.94, 0.16), aoLinearMat);
+    glareAo.position.set(0, 0.365, -0.773);
+    glareAo.rotation.x = -0.18;
+    this.root.add(glareAo);
+
+    // 3 High-Res Avionics Displays (PFD, ND, EICAS) with recessed metallic frames + contact AO halo
     const addScreen = (tex: THREE.CanvasTexture, x: number, y: number, w: number, h: number) => {
+      const screenAo = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.11, h + 0.11), aoRadialMat);
+      screenAo.position.set(x, y, -0.777);
+      screenAo.rotation.x = -0.18;
       const outerFrame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.044, h + 0.044, 0.028), trimBlack);
       outerFrame.position.set(x, y, -0.774);
       outerFrame.rotation.x = -0.18;
+      outerFrame.castShadow = true;
       const innerRim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.016, h + 0.016, 0.031), darkMetal);
       innerRim.position.set(x, y, -0.772);
       innerRim.rotation.x = -0.18;
       const screen = new THREE.Mesh(
         new THREE.PlaneGeometry(w, h),
-        new THREE.MeshBasicMaterial({ map: tex })
+        new THREE.MeshBasicMaterial({ map: tex, fog: false })
       );
       screen.position.set(x, y, -0.755);
       screen.rotation.x = -0.18;
-      this.root.add(outerFrame, innerRim, screen);
+      this.root.add(screenAo, outerFrame, innerRim, screen);
     };
     addScreen(this.avionics.pfdTexture, -0.50, 0.17, 0.36, 0.36);
     addScreen(this.avionics.ndTexture, -0.09, 0.17, 0.36, 0.36);
     addScreen(this.avionics.eicasTexture, 0.32, 0.17, 0.35, 0.36);
+
+    // Floor contact AO shadow beneath center pedestal & rudder footwell
+    const pedFloorAo = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 1.05), aoRadialMat);
+    pedFloorAo.rotation.x = -Math.PI / 2;
+    pedFloorAo.position.set(0, -0.415, -0.34);
+    this.root.add(pedFloorAo);
 
     // --- 3. Main Panel & MCP Controls (7 Interactive Items) ---
     this.buildMcpAndGear();
@@ -305,6 +484,16 @@ export class CockpitScene {
 
     // --- 6. Overhead Panel (6 Chunky High-Contrast Controls) ---
     this.buildOverhead(darkMetal);
+
+    // Ensure cockpit interior never washes out in exterior dense fog & receives dynamic sunlight shadows
+    this.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m && 'fog' in m) (m as { fog: boolean }).fog = false;
+        }
+      }
+    });
   }
 
   public setTimeOfDay(tod: MissionConfig['timeOfDay']): void {
@@ -568,33 +757,76 @@ export class CockpitScene {
   }
 
   private buildYoke(): void {
-    const yokeMat = new THREE.MeshStandardMaterial({ color: 0x1e2530, roughness: 0.65, transparent: true, opacity: 1 });
+    const yokeMat = new THREE.MeshStandardMaterial({
+      color: 0x1b212b,
+      roughness: 0.55,
+      metalness: 0.25,
+    });
+    const gripMat = new THREE.MeshStandardMaterial({
+      color: 0x12161e,
+      roughness: 0.85,
+      metalness: 0.08,
+    });
+    const silverTrim = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      roughness: 0.28,
+      metalness: 0.82,
+    });
+
     this.yokeGroup.position.set(-0.46, -0.05, -0.44);
 
-    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.56, 12), yokeMat);
+    // Contoured steel control column + rubber dust boot
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.032, 0.56, 16), yokeMat);
     col.position.set(0, -0.18, 0);
-    this.yokeGroup.add(col);
+    col.castShadow = true;
+    const boot = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.058, 0.10, 16), gripMat);
+    boot.position.set(0, -0.37, 0);
+    this.yokeGroup.add(col, boot);
 
+    // Ergonomic Curved Butterfly Yoke Horns (CatmullRomCurve3 -> smooth TubeGeometry!)
     this.yokeWheel.position.set(0, 0.09, 0.02);
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.042, 0.035), yokeMat);
-    const hornL = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.18, 0.038), yokeMat);
-    hornL.position.set(-0.15, 0.07, 0);
-    const hornR = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.18, 0.038), yokeMat);
-    hornR.position.set(0.15, 0.07, 0);
+    const yokeCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.155, 0.145, 0.015),
+      new THREE.Vector3(-0.175, 0.065, 0.005),
+      new THREE.Vector3(-0.145, -0.012, 0.0),
+      new THREE.Vector3(-0.06, -0.025, 0.0),
+      new THREE.Vector3(0.0, -0.012, 0.005),
+      new THREE.Vector3(0.06, -0.025, 0.0),
+      new THREE.Vector3(0.145, -0.012, 0.0),
+      new THREE.Vector3(0.175, 0.065, 0.005),
+      new THREE.Vector3(0.155, 0.145, 0.015),
+    ]);
+    const tubeGeo = new THREE.TubeGeometry(yokeCurve, 36, 0.020, 12, false);
+    const butterflyMesh = new THREE.Mesh(tubeGeo, gripMat);
+    butterflyMesh.castShadow = true;
+
+    // Rounded horn end caps & left thumb pitch-trim rocker switch
+    for (const side of [-1, 1]) {
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.021, 12, 10), silverTrim);
+      cap.position.set(side * 0.155, 0.145, 0.015);
+      this.yokeWheel.add(cap);
+    }
+    const trimRocker = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.028, 0.016), silverTrim);
+    trimRocker.position.set(-0.168, 0.11, 0.025);
+
+    // Beveled Center Hub & Metallic RJ-200 Emblem Plate
+    const hubBacking = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.056, 0.044, 20), yokeMat);
+    hubBacking.rotation.x = Math.PI / 2;
     const hub = new THREE.Mesh(
-      new THREE.BoxGeometry(0.09, 0.06, 0.042),
-      new THREE.MeshStandardMaterial({ map: makeLabelTexture('RJ-200', '#0f172a', '#38bdf8', 128, 80, 26), transparent: true, opacity: 1 })
+      new THREE.BoxGeometry(0.088, 0.054, 0.012),
+      new THREE.MeshStandardMaterial({ map: makeLabelTexture('RJ-200', '#0b1018', '#7dd3fc', 160, 96, 30) })
     );
-    this.yokeWheel.add(bar, hornL, hornR, hub);
+    hub.position.z = 0.024;
+    this.yokeWheel.add(butterflyMesh, trimRocker, hubBacking, hub);
     this.yokeGroup.add(this.yokeWheel);
     this.root.add(this.yokeGroup);
 
     this.addInteractive({
       id: 'yoke_toggle',
       mesh: hub,
-      title: '中央驾驶盘 (快捷键 H)',
-      hint: '左键点击：半透明隐藏/显示驾驶盘以免遮挡仪表',
-      getStateText: () => (this.yokeHidden ? '已半透明隐藏' : '正常显示'),
+      title: '蝴蝶型中央驾驶盘 (快捷键 H)',
+      hint: '左键点击：隐藏/显示驾驶盘以免遮挡下方仪表',
+      getStateText: () => (this.yokeHidden ? '已隐藏' : '正常显示'),
       onClick: () => {
         this.toggleYokeVisibility();
         this.onControlActuated();
@@ -1036,44 +1268,215 @@ export class CockpitScene {
     this.freelookPitch = 0;
     if (this.activePresetIdx === 4) {
       this.chaseInitialized = false;
+      this.flybyInitialized = false;
     }
+  }
+
+  public setExteriorCamMode(mode: ExteriorCamMode, toggleWingSideIfSame = false): void {
+    if (toggleWingSideIfSame && mode === 'WING' && this.exteriorCamMode === 'WING') {
+      this.wingViewSide = this.wingViewSide === -1 ? 1 : -1;
+    }
+    this.exteriorCamMode = mode;
+    this.chaseInitialized = false;
+    this.flybyInitialized = false;
+    if (mode === 'WING') {
+      this.exteriorOrbitYaw = 0;
+      this.exteriorOrbitPitch = 0;
+    } else if (mode === 'CHASE') {
+      this.exteriorOrbitPitch = THREE.MathUtils.clamp(this.exteriorOrbitPitch, -0.15, 1.15);
+    }
+  }
+
+  public cycleExteriorCamMode(): ExteriorCamMode {
+    const order: ExteriorCamMode[] = ['CHASE', 'WING', 'FLYBY'];
+    const next = order[(order.indexOf(this.exteriorCamMode) + 1) % order.length];
+    this.setExteriorCamMode(next, false);
+    return next;
   }
 
   public addFreelook(dx: number, dy: number): void {
     if (this.isExteriorView) {
-      this.exteriorOrbitYaw -= dx * 0.0065;
-      this.exteriorOrbitPitch = THREE.MathUtils.clamp(this.exteriorOrbitPitch + dy * 0.005, -0.15, 1.15);
+      if (this.exteriorCamMode === 'WING') {
+        this.exteriorOrbitYaw = THREE.MathUtils.clamp(this.exteriorOrbitYaw - dx * 0.0045, -0.65, 0.65);
+        this.exteriorOrbitPitch = THREE.MathUtils.clamp(this.exteriorOrbitPitch - dy * 0.0038, -0.45, 0.45);
+      } else {
+        this.exteriorOrbitYaw -= dx * 0.0065;
+        this.exteriorOrbitPitch = THREE.MathUtils.clamp(this.exteriorOrbitPitch + dy * 0.005, -0.15, 1.15);
+      }
       return;
     }
-    this.freelookYaw = THREE.MathUtils.clamp(this.freelookYaw - dx * 0.0045, -1.1, 1.1);
-    this.freelookPitch = THREE.MathUtils.clamp(this.freelookPitch - dy * 0.0038, -0.7, 0.85);
+    this.freelookYaw = THREE.MathUtils.clamp(this.freelookYaw - dx * 0.0045, -1.85, 1.85);
+    this.freelookPitch = THREE.MathUtils.clamp(this.freelookPitch - dy * 0.0038, -0.75, 0.88);
   }
 
   public zoomExterior(deltaSign: number): void {
     if (!this.isExteriorView) return;
-    this.exteriorDistance = THREE.MathUtils.clamp(this.exteriorDistance - deltaSign * 3.0, 15, 70);
+    if (this.exteriorCamMode === 'CHASE') {
+      this.exteriorDistance = THREE.MathUtils.clamp(this.exteriorDistance - deltaSign * 3.0, 15, 70);
+    } else if (this.exteriorCamMode === 'WING') {
+      this.wingFov = THREE.MathUtils.clamp(this.wingFov - deltaSign * 3.5, 36, 74);
+    } else if (this.exteriorCamMode === 'FLYBY') {
+      this.flybyZoomBias = THREE.MathUtils.clamp(this.flybyZoomBias - deltaSign * 3.5, -18, 20);
+    }
   }
 
   public resetFreelook(): void {
     this.freelookYaw = 0;
     this.freelookPitch = 0;
     this.exteriorOrbitYaw = 0;
-    this.exteriorOrbitPitch = 0.24;
+    this.exteriorOrbitPitch = this.exteriorCamMode === 'WING' ? 0 : 0.24;
     this.exteriorDistance = 28;
+    this.wingFov = 58;
+    this.flybyZoomBias = 0;
   }
 
-  public update(s: AircraftState, camera: THREE.PerspectiveCamera, dt: number): void {
+  public setHoveredControl(id: string | null): void {
+    if (id === this.hoveredId) return;
+    // Restore previous emissive
+    for (const item of this.prevHoveredMeshes) {
+      item.mat.emissive.setHex(item.origEmissive);
+    }
+    this.prevHoveredMeshes = [];
+    this.hoveredId = id;
+    if (!id) return;
+
+    const ctrl = this.interactives.find((c) => c.id === id);
+    if (!ctrl) return;
+    ctrl.mesh.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
+        this.prevHoveredMeshes.push({ mat: obj.material, origEmissive: obj.material.emissive.getHex() });
+        obj.material.emissive.setHex(0x1e4a6e);
+      }
+    });
+  }
+
+  public update(s: AircraftState, mission: MissionConfig, camera: THREE.PerspectiveCamera, dt: number): void {
+    // Update Procedural Windshield Rain Shader & Synchronized 3D Wiper Blades
+    this.windshieldRain.update(s, dt);
+    this.wiperPivotL.rotation.z = -this.windshieldRain.wiperAngleL;
+    this.wiperPivotR.rotation.z = this.windshieldRain.wiperAngleR;
+    if (this.wiperLedMat) {
+      this.wiperLedMat.color.setHex(this.windshieldRain.wipersOn && s.elecMainBusOk ? 0x38bdf8 : 0x1e293b);
+    }
+
     // 1. Sync Cockpit Root Transform to Aircraft World Position & Attitude
     this.root.visible = !this.isExteriorView;
     this.root.position.set(s.x, s.y, s.z);
     this.root.rotation.order = 'YXZ';
     this.root.rotation.set(s.pitchRad, -s.headingRad, -s.bankRad);
 
-    // 2. Exterior 3D Chase / Orbit Camera (View 5) vs Interior Cockpit Camera (Views 1..4)
+    // 2. Exterior 3D Multi-Camera Modes (CHASE / WING / FLYBY) vs Interior Cockpit Camera (Views 1..4)
     if (this.isExteriorView) {
+      if (this.exteriorCamMode === 'WING') {
+        // Passenger Cabin Wing View (Seat 14A / 14F) — fixed in aircraft frame looking out across wing & engine!
+        const targetFov = this.wingFov;
+        if (Math.abs(camera.fov - targetFov) > 0.05) {
+          camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 10);
+          camera.updateProjectionMatrix();
+        }
+        const side = this.wingViewSide;
+        this.root.updateMatrixWorld();
+
+        const localCam = new THREE.Vector3(side * 1.56, 0.56, -2.25);
+        const baseLookDir = new THREE.Vector3(side * 9.8, -0.72, 5.45).normalize();
+        const localUp = new THREE.Vector3(0, 1, 0);
+        const localRight = new THREE.Vector3().crossVectors(baseLookDir, localUp).normalize();
+        const qYaw = new THREE.Quaternion().setFromAxisAngle(localUp, this.exteriorOrbitYaw);
+        const qPitch = new THREE.Quaternion().setFromAxisAngle(localRight, this.exteriorOrbitPitch);
+        baseLookDir.applyQuaternion(qPitch).applyQuaternion(qYaw);
+        const localLook = localCam.clone().add(baseLookDir.multiplyScalar(12));
+
+        const worldCam = localCam.applyMatrix4(this.root.matrixWorld);
+        const worldLook = localLook.applyMatrix4(this.root.matrixWorld);
+        camera.position.copy(worldCam);
+        camera.up.set(0, 1, 0).applyQuaternion(this.root.quaternion);
+        camera.lookAt(worldLook);
+        return;
+      }
+
+      if (this.exteriorCamMode === 'FLYBY') {
+        // Tower / Carrier LSO / Dynamic Cruise Telephoto Flyby Cam
+        const dep = mission.departure;
+        const arr = mission.arrival;
+        const distDep = Math.hypot(s.x - dep.x, s.z - dep.z);
+        const distArr = Math.hypot(s.x - arr.x, s.z - arr.z);
+
+        const computeRunwayPerch = (rwy: MissionConfig['arrival'], isDep: boolean): THREE.Vector3 => {
+          const hRad = THREE.MathUtils.degToRad(rwy.headingDeg);
+          const fwdX = Math.sin(hRad);
+          const fwdZ = -Math.cos(hRad);
+          const rightX = Math.cos(hRad);
+          const rightZ = Math.sin(hRad);
+          if (rwy.style === 'CARRIER') {
+            // Perched right on the Carrier Island Bridge / LSO Spot!
+            const along = isDep ? 175 : 155;
+            const cross = 34;
+            return new THREE.Vector3(
+              rwy.x + fwdX * along + rightX * cross,
+              rwy.elevationM + 20,
+              rwy.z + fwdZ * along + rightZ * cross
+            );
+          }
+          const along = isDep ? Math.min(380, rwy.lengthM * 0.35) : Math.min(280, rwy.lengthM * 0.25);
+          const cross = -78;
+          return new THREE.Vector3(
+            rwy.x + fwdX * along + rightX * cross,
+            rwy.elevationM + 26,
+            rwy.z + fwdZ * along + rightZ * cross
+          );
+        };
+
+        if (distArr < 5600 && (s.hasTakenOff || distArr < distDep)) {
+          this.flybyCamPos.copy(computeRunwayPerch(arr, false));
+          this.flybyInitialized = true;
+        } else if (distDep < 2400 && !s.hasTakenOff) {
+          this.flybyCamPos.copy(computeRunwayPerch(dep, true));
+          this.flybyInitialized = true;
+        } else if (distDep < 2200 && distDep < distArr) {
+          this.flybyCamPos.copy(computeRunwayPerch(dep, true));
+          this.flybyInitialized = true;
+        } else {
+          // Cruise dynamic flyby camera: leaps ahead of aircraft each time it passes!
+          const fwdX = Math.sin(s.headingRad);
+          const fwdZ = -Math.cos(s.headingRad);
+          const rightX = Math.cos(s.headingRad);
+          const rightZ = Math.sin(s.headingRad);
+          const relX = this.flybyCamPos.x - s.x;
+          const relZ = this.flybyCamPos.z - s.z;
+          const aheadDot = relX * fwdX + relZ * fwdZ;
+          const camDist = Math.hypot(relX, this.flybyCamPos.y - s.y, relZ);
+
+          if (!this.flybyInitialized || aheadDot < -210 || camDist > 620) {
+            this.flybySideSign = this.flybySideSign === 1 ? -1 : 1;
+            const leadM = Math.max(190, Math.min(320, s.groundSpeedKts * 1.9));
+            this.flybyCamPos.set(
+              s.x + fwdX * leadM + rightX * (44 * this.flybySideSign),
+              Math.max(12, s.y + 12),
+              s.z + fwdZ * leadM + rightZ * (44 * this.flybySideSign)
+            );
+            this.flybyInitialized = true;
+          }
+        }
+
+        const camToPlaneDist = this.flybyCamPos.distanceTo(new THREE.Vector3(s.x, s.y, s.z));
+        // Adaptive telephoto zoom: tightens gracefully when plane is distant, opens as it roars past
+        const autoFov = THREE.MathUtils.clamp(54 - (camToPlaneDist - 85) * 0.045, 24, 56);
+        const targetFov = THREE.MathUtils.clamp(autoFov + this.flybyZoomBias, 18, 68);
+        if (Math.abs(camera.fov - targetFov) > 0.05) {
+          camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 8);
+          camera.updateProjectionMatrix();
+        }
+
+        camera.position.copy(this.flybyCamPos);
+        camera.up.set(0, 1, 0);
+        camera.lookAt(s.x, s.y + 0.8, s.z);
+        return;
+      }
+
+      // Default Exterior Mode: 'CHASE' (360° Orbit Chase Cam)
       const targetFov = 58;
       if (Math.abs(camera.fov - targetFov) > 0.05) {
-        camera.fov = targetFov;
+        camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 10);
         camera.updateProjectionMatrix();
       }
 
