@@ -1,10 +1,15 @@
 import './style.css';
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { AircraftState, MissionConfig } from './core/types';
 import { MISSIONS } from './scenarios/missions';
 import { createInitialAircraftState, stepAircraftSystems, buildFdmReport } from './systems/aircraftSystems';
 import { stepFlightPhysics } from './physics/flightModel';
 import { AvionicsDisplays } from './avionics/avionicsDisplays';
+import { SkyAndAtmosphere } from './graphics/skyAndAtmosphere';
 import { WorldScene } from './cockpit/worldScene';
 import { CockpitScene, InteractiveControl } from './cockpit/cockpitScene';
 import { AircraftExterior } from './cockpit/aircraftExterior';
@@ -15,9 +20,12 @@ import { HudController } from './ui/hudController';
 class FlightGameApp {
   private canvas: HTMLCanvasElement;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer;
+  private bloomPass: UnrealBloomPass;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
 
+  private sky: SkyAndAtmosphere;
   private avionics: AvionicsDisplays;
   private world: WorldScene;
   private cockpit: CockpitScene;
@@ -49,19 +57,36 @@ class FlightGameApp {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.04, 120000);
+    this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.04, 140000);
+
+    // Post-processing: selective UnrealBloom for HDR sun, runway/PAPI lights, exhaust & cockpit LEDs
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      0.30, // tasteful subtle optical bloom
+      0.38, // tight crisp glow halo
+      1.35  // strict HDR threshold: only sun, runway/PAPI/strobe lights & fire bloom; fuselage & PFD stay crisp!
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
 
     this.sound = new SoundEngine();
+    this.sky = new SkyAndAtmosphere(this.scene, this.renderer);
     this.avionics = new AvionicsDisplays();
-    this.world = new WorldScene(this.scene);
+    this.world = new WorldScene(this.scene, this.sky);
     this.cockpit = new CockpitScene(this.scene, this.avionics, () => this.sound.playClick());
     this.exterior = new AircraftExterior(this.scene);
 
     this.state = createInitialAircraftState(this.currentMission);
     this.world.loadMission(this.currentMission);
+    this.cockpit.setTimeOfDay(this.currentMission.timeOfDay);
+    this.exterior.setTimeOfDay(this.currentMission.timeOfDay);
 
     this.hud = new HudController({
       onSelectMission: (m) => this.startMission(m),
@@ -131,6 +156,8 @@ class FlightGameApp {
     this.currentMission = mission;
     this.state = createInitialAircraftState(mission);
     this.world.loadMission(mission);
+    this.cockpit.setTimeOfDay(mission.timeOfDay);
+    this.exterior.setTimeOfDay(mission.timeOfDay);
     this.selectCamera(0);
     this.input.toggleVirtualYoke(false);
     this.inFlight = true;
@@ -283,6 +310,8 @@ class FlightGameApp {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.composer.setSize(window.innerWidth, window.innerHeight);
+    this.bloomPass.setSize(window.innerWidth, window.innerHeight);
   }
 
   private loop(now: number): void {
@@ -318,10 +347,10 @@ class FlightGameApp {
 
     // Always update 3D visuals & Avionics screens
     this.avionics.update(this.state, this.currentMission);
-    this.world.update(this.state, this.currentMission);
+    this.world.update(this.state, this.currentMission, rawDt);
     this.cockpit.update(this.state, this.camera, rawDt);
-    this.exterior.update(this.state, this.cockpit.isExteriorView);
-    this.renderer.render(this.scene, this.camera);
+    this.exterior.update(this.state, this.cockpit.isExteriorView, rawDt);
+    this.composer.render();
 
     requestAnimationFrame((t) => this.loop(t));
   }

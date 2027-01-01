@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { AircraftState } from '../core/types';
+import { AircraftState, MissionConfig } from '../core/types';
 import { AvionicsDisplays } from '../avionics/avionicsDisplays';
+import { createBrushedMetalTexture, createCockpitGrainTexture } from '../graphics/proceduralMaterials';
 
 export interface InteractiveControl {
   id: string;
@@ -117,6 +118,8 @@ export class CockpitScene {
   private fireHandle2 = new THREE.Group();
   private fire1Mat!: THREE.MeshBasicMaterial;
   private fire2Mat!: THREE.MeshBasicMaterial;
+  private domeLight!: THREE.PointLight;
+  private floodLight!: THREE.PointLight;
 
   // Camera state (0..3 inside cockpit, 4 = exterior 3D chase/orbit)
   public activePresetIdx = 0;
@@ -152,76 +155,144 @@ export class CockpitScene {
   }
 
   private buildCockpitGeometry(): void {
-    const darkMetal = new THREE.MeshStandardMaterial({ color: 0x262e3a, roughness: 0.72, metalness: 0.25 });
-    const panelGray = new THREE.MeshStandardMaterial({ color: 0x333f4f, roughness: 0.65, metalness: 0.2 });
-    const glareDark = new THREE.MeshStandardMaterial({ color: 0x161b24, roughness: 0.85 });
-    const trimBlack = new THREE.MeshStandardMaterial({ color: 0x12161e, roughness: 0.8 });
+    const grainTex = createCockpitGrainTexture();
+    const brushedTex = createBrushedMetalTexture();
 
-    // Cockpit interior soft dome illumination
-    const domeLight = new THREE.PointLight(0xdceeff, 1.35, 4.0);
-    domeLight.position.set(0, 0.92, 0.12);
-    this.root.add(domeLight);
+    const darkMetal = new THREE.MeshStandardMaterial({
+      color: 0x252d39,
+      bumpMap: grainTex,
+      bumpScale: 0.004,
+      roughness: 0.72,
+      metalness: 0.32,
+      envMapIntensity: 0.9,
+    });
+    const panelGray = new THREE.MeshStandardMaterial({
+      color: 0x354254,
+      bumpMap: grainTex,
+      bumpScale: 0.0035,
+      roughness: 0.62,
+      metalness: 0.28,
+      envMapIntensity: 1.0,
+    });
+    const glareDark = new THREE.MeshStandardMaterial({
+      color: 0x151921,
+      bumpMap: grainTex,
+      bumpScale: 0.005,
+      roughness: 0.88,
+      metalness: 0.12,
+    });
+    const trimBlack = new THREE.MeshStandardMaterial({
+      color: 0x12161e,
+      roughness: 0.58,
+      metalness: 0.38,
+    });
+    const brushedMetal = new THREE.MeshStandardMaterial({
+      map: brushedTex,
+      color: 0xdbe4ee,
+      roughness: 0.26,
+      metalness: 0.85,
+      envMapIntensity: 1.4,
+    });
 
-    const panelBounce = new THREE.PointLight(0x88b4e6, 0.6, 3.0);
-    panelBounce.position.set(-0.2, 0.25, -0.35);
-    this.root.add(panelBounce);
+    // Cockpit interior illumination (Cool dome + Warm Amber aviation instrument flood!)
+    this.domeLight = new THREE.PointLight(0xdceeff, 1.3, 4.5);
+    this.domeLight.position.set(0, 0.90, 0.18);
+    this.root.add(this.domeLight);
 
-    // --- 1. Cockpit Shell: Floor, Side Walls, Windshield Pillars, Nose Cowling ---
+    this.floodLight = new THREE.PointLight(0xffb45c, 0.55, 3.2);
+    this.floodLight.position.set(-0.22, 0.42, -0.32);
+    this.root.add(this.floodLight);
+
+    // --- 1. Cockpit Shell: Floor, Side Walls, Windshield Frame + Subtle Tinted Glass, Rudder Pedals ---
     const floor = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.06, 2.2), trimBlack);
     floor.position.set(0, -0.45, 0.1);
+    floor.receiveShadow = true;
     this.root.add(floor);
 
     const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.6, 2.2), darkMetal);
     leftWall.position.set(-1.02, 0.35, 0.1);
     const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.6, 2.2), darkMetal);
     rightWall.position.set(1.02, 0.35, 0.1);
-    this.root.add(leftWall, rightWall);
+    const ceilingRear = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.06, 1.3), glareDark);
+    ceilingRear.position.set(0, 1.24, 0.45);
+    this.root.add(leftWall, rightWall, ceilingRear);
 
-    // Windshield center pillar & top/side frame
-    const centerPillar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.86, 0.07), glareDark);
+    // Armored windshield pillars & top arch
+    const centerPillar = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.90, 0.085), glareDark);
     centerPillar.position.set(0, 0.82, -0.82);
     centerPillar.rotation.x = 0.36;
-    const leftPillar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.86, 0.08), glareDark);
+    centerPillar.castShadow = true;
+    const leftPillar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.90, 0.09), glareDark);
     leftPillar.position.set(-0.96, 0.82, -0.68);
     leftPillar.rotation.x = 0.36;
-    const rightPillar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.86, 0.08), glareDark);
+    const rightPillar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.90, 0.09), glareDark);
     rightPillar.position.set(0.96, 0.82, -0.68);
     rightPillar.rotation.x = 0.36;
-    this.root.add(centerPillar, leftPillar, rightPillar);
+    const topWindshieldBar = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.08, 0.10), glareDark);
+    topWindshieldBar.position.set(0, 1.18, -0.64);
+    this.root.add(centerPillar, leftPillar, rightPillar, topWindshieldBar);
 
-    // Lower forward nose hood visible just outside bottom of windshield
-    const noseHood = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.14, 0.7), glareDark);
-    noseHood.position.set(0, 0.36, -1.25);
+    // Subtle reflective windshield glass (very low opacity so exterior stays crystal clear!)
+    const glassPaneMat = new THREE.MeshStandardMaterial({
+      color: 0xaad4f5,
+      transparent: true,
+      opacity: 0.055,
+      roughness: 0.05,
+      metalness: 0.88,
+      depthWrite: false,
+    });
+    const frontGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.88, 0.78), glassPaneMat);
+    frontGlass.position.set(0, 0.82, -0.80);
+    frontGlass.rotation.x = 0.36;
+    this.root.add(frontGlass);
+
+    // Metallic rudder pedals in captain footwell
+    for (const px of [-0.56, -0.34]) {
+      const pedal = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.15, 0.02), brushedMetal);
+      pedal.position.set(px, -0.32, -0.66);
+      pedal.rotation.x = -0.25;
+      this.root.add(pedal);
+    }
+
+    // Forward aerodynamic nose hood visible past bottom edge of windshield
+    const noseHood = new THREE.Mesh(new THREE.BoxGeometry(1.84, 0.14, 0.75), glareDark);
+    noseHood.position.set(0, 0.35, -1.28);
     noseHood.rotation.x = 0.14;
     this.root.add(noseHood);
 
-    // --- 2. Main Instrument Panel (slanted slightly back for ergonomics) ---
-    const mainPanel = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.56, 0.12), panelGray);
+    // --- 2. Main Instrument Panel with Recessed Beveled Screen Frames ---
+    const mainPanel = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.58, 0.12), panelGray);
     mainPanel.position.set(0, 0.14, -0.84);
     mainPanel.rotation.x = -0.18;
+    mainPanel.receiveShadow = true;
     this.root.add(mainPanel);
 
-    // Glare shield lip above main panel
-    const glareShield = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.12, 0.34), glareDark);
-    glareShield.position.set(0, 0.44, -0.78);
+    // Glare shield padded leatherette coaming
+    const glareShield = new THREE.Mesh(new THREE.BoxGeometry(2.00, 0.11, 0.38), glareDark);
+    glareShield.position.set(0, 0.445, -0.78);
+    glareShield.castShadow = true;
+    glareShield.receiveShadow = true;
     this.root.add(glareShield);
 
-    // 3 High-Res Avionics Displays (PFD, ND, EICAS) mounted on Main Panel
+    // 3 High-Res Avionics Displays (PFD, ND, EICAS) with recessed metallic frames
     const addScreen = (tex: THREE.CanvasTexture, x: number, y: number, w: number, h: number) => {
-      const bezel = new THREE.Mesh(new THREE.BoxGeometry(w + 0.03, h + 0.03, 0.02), trimBlack);
-      bezel.position.set(x, y, -0.77);
-      bezel.rotation.x = -0.18;
+      const outerFrame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.044, h + 0.044, 0.028), trimBlack);
+      outerFrame.position.set(x, y, -0.774);
+      outerFrame.rotation.x = -0.18;
+      const innerRim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.016, h + 0.016, 0.031), darkMetal);
+      innerRim.position.set(x, y, -0.772);
+      innerRim.rotation.x = -0.18;
       const screen = new THREE.Mesh(
         new THREE.PlaneGeometry(w, h),
         new THREE.MeshBasicMaterial({ map: tex })
       );
-      screen.position.set(x, y, -0.758);
+      screen.position.set(x, y, -0.755);
       screen.rotation.x = -0.18;
-      this.root.add(bezel, screen);
+      this.root.add(outerFrame, innerRim, screen);
     };
-    addScreen(this.avionics.pfdTexture, -0.50, 0.17, 0.36, 0.36); // Left: PFD
-    addScreen(this.avionics.ndTexture, -0.09, 0.17, 0.36, 0.36); // Center-Left: ND
-    addScreen(this.avionics.eicasTexture, 0.32, 0.17, 0.35, 0.36); // Center-Right: EICAS
+    addScreen(this.avionics.pfdTexture, -0.50, 0.17, 0.36, 0.36);
+    addScreen(this.avionics.ndTexture, -0.09, 0.17, 0.36, 0.36);
+    addScreen(this.avionics.eicasTexture, 0.32, 0.17, 0.35, 0.36);
 
     // --- 3. Main Panel & MCP Controls (7 Interactive Items) ---
     this.buildMcpAndGear();
@@ -229,11 +300,24 @@ export class CockpitScene {
     // --- 4. Animated Captain Yoke (Clickable to Hide/Show) ---
     this.buildYoke();
 
-    // --- 5. Center Pedestal (6 Groups / 7 Physical Controls) ---
-    this.buildPedestal(darkMetal, panelGray, trimBlack);
+    // --- 5. Center Pedestal (6 Groups / 7 Physical Controls + Throttle Gate Plate) ---
+    this.buildPedestal(darkMetal, panelGray, trimBlack, brushedMetal);
 
     // --- 6. Overhead Panel (6 Chunky High-Contrast Controls) ---
     this.buildOverhead(darkMetal);
+  }
+
+  public setTimeOfDay(tod: MissionConfig['timeOfDay']): void {
+    if (tod === 'NIGHT') {
+      this.domeLight.intensity = 0.55;
+      this.floodLight.intensity = 1.65;
+    } else if (tod === 'DUSK') {
+      this.domeLight.intensity = 0.9;
+      this.floodLight.intensity = 1.15;
+    } else {
+      this.domeLight.intensity = 1.45;
+      this.floodLight.intensity = 0.45;
+    }
   }
 
   private buildMcpAndGear(): void {
@@ -526,24 +610,45 @@ export class CockpitScene {
   private buildPedestal(
     darkMetal: THREE.Material,
     panelGray: THREE.Material,
-    trimBlack: THREE.Material
+    trimBlack: THREE.Material,
+    brushedMetal: THREE.Material
   ): void {
     const pedGroup = new THREE.Group();
     pedGroup.position.set(0, -0.22, -0.34);
 
     // Base console block
     const pedBox = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.36, 0.68), darkMetal);
+    pedBox.receiveShadow = true;
     pedGroup.add(pedBox);
 
     const topPlate = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.02, 0.66), panelGray);
     topPlate.position.y = 0.185;
+    topPlate.receiveShadow = true;
     pedGroup.add(topPlate);
 
-    // 8. Dual Throttle Levers (L & R, drag or scroll, pull past idle for REV!)
+    // Physical slotted throttle gate track + TOGA / IDLE / REV backlit markings
+    const gateDecal = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.24, 0.24),
+      new THREE.MeshBasicMaterial({
+        map: makeLabelTexture('TOGA\n\nIDLE\nREV', '#0b1019', '#94a3b8', 160, 220, 24),
+      })
+    );
+    gateDecal.rotation.x = -Math.PI / 2;
+    gateDecal.position.set(0, 0.197, -0.06);
+    pedGroup.add(gateDecal);
+
+    for (const sx of [-0.048, 0.048, -0.165, 0.165]) {
+      const slot = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.008, 0.22), trimBlack);
+      slot.position.set(sx, 0.198, -0.05);
+      pedGroup.add(slot);
+    }
+
+    // 8. Dual Throttle Levers (L & R, brushed shafts + rubberized handles)
     const makeThrottle = (xOffset: number, label: string, pivot: THREE.Group) => {
       pivot.position.set(xOffset, 0.19, -0.06);
-      const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.19, 0.026), trimBlack);
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.020, 0.19, 0.024), brushedMetal);
       shaft.position.y = 0.095;
+      shaft.castShadow = true;
       const grip = new THREE.Mesh(
         new THREE.CylinderGeometry(0.022, 0.022, 0.075, 12),
         new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.5 })
