@@ -17,7 +17,7 @@ import { CockpitScene, InteractiveControl } from './cockpit/cockpitScene';
 import { AircraftExterior } from './cockpit/aircraftExterior';
 import { InputManager } from './input/inputManager';
 import { SoundEngine } from './audio/soundEngine';
-import { HudController } from './ui/hudController';
+import { GameMode, HudController } from './ui/hudController';
 
 class FlightGameApp {
   private canvas: HTMLCanvasElement;
@@ -47,6 +47,7 @@ class FlightGameApp {
   private dragMoved = false;
 
   private currentMission: MissionConfig = MISSIONS[0];
+  private currentMode: GameMode = 'FUN';
   private state: AircraftState;
   private inFlight = false;
   private paused = false;
@@ -106,7 +107,7 @@ class FlightGameApp {
     this.exterior.setTimeOfDay(this.currentMission.timeOfDay);
 
     this.hud = new HudController({
-      onSelectMission: (m, startOnFinal) => this.startMission(m, startOnFinal),
+      onSelectMission: (m, startOnFinal, mode) => this.startMission(m, startOnFinal, mode),
       onCameraPreset: (idx) => this.selectCamera(idx),
       onToggleYoke: () => this.toggleYoke(),
       onAtcAck: () => this.acknowledgeAtc(),
@@ -115,11 +116,11 @@ class FlightGameApp {
       onCycleTimeScale: () => this.cycleTimeScale(),
       onToggleGuides: () => this.toggleGuides(),
       onResumePause: () => this.togglePause(false),
-      onRetryFinal: () => this.startMission(this.currentMission, true),
-      onRetry: () => this.startMission(this.currentMission, false),
+      onRetryFinal: () => this.startMission(this.currentMission, true, this.currentMode),
+      onRetry: () => this.startMission(this.currentMission, false, this.currentMode),
       onNextMission: () => {
         const next = MISSIONS.find((m) => m.id === this.currentMission.id + 1);
-        if (next) this.startMission(next, false);
+        if (next) this.startMission(next, false, this.currentMode);
       },
       onReturnMenu: () => this.returnToMenu(),
     });
@@ -216,12 +217,17 @@ class FlightGameApp {
     requestAnimationFrame((t) => this.loop(t));
   }
 
-  private startMission(mission: MissionConfig, startOnFinal = false): void {
+  private startMission(mission: MissionConfig, startOnFinal = false, mode: GameMode = this.currentMode): void {
     this.sound.unlock();
     this.currentMission = mission;
+    this.currentMode = mode;
     this.state = startOnFinal ? createFinalApproachState(mission) : createInitialAircraftState(mission);
     this.world.loadMission(mission);
     this.guides.loadMission(mission);
+    // Fun mode enables 3D Approach Gates by default; Hardcore mode defaults to pure instruments!
+    const defaultGuides = mode === 'FUN';
+    this.guides.setEnabled(defaultGuides);
+    this.hud.setGuidesState(defaultGuides);
     this.cockpit.setTimeOfDay(mission.timeOfDay);
     this.exterior.setTimeOfDay(mission.timeOfDay);
     this.selectCamera(0);

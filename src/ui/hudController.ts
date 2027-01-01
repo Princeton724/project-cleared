@@ -24,8 +24,10 @@ const PHASE_LABELS: Record<FlightPhase, string> = {
   CRASHED: '事故终止',
 };
 
+export type GameMode = 'FUN' | 'HARDCORE';
+
 export interface HudCallbacks {
-  onSelectMission: (mission: MissionConfig, startOnFinal: boolean) => void;
+  onSelectMission: (mission: MissionConfig, startOnFinal: boolean, mode: GameMode) => void;
   onCameraPreset: (idx: number) => void;
   onToggleYoke: () => void;
   onAtcAck: () => void;
@@ -44,6 +46,12 @@ export class HudController {
   private menuOverlay = document.getElementById('menu-overlay')!;
   private missionGrid = document.getElementById('mission-grid')!;
   private menuGamepadStatus = document.getElementById('menu-gamepad-status')!;
+  private modeBtnFun = document.getElementById('mode-btn-fun')!;
+  private modeBtnHardcore = document.getElementById('mode-btn-hardcore')!;
+  private modeBanner = document.getElementById('mode-banner')!;
+  private sandboxBody = document.getElementById('sandbox-body')!;
+  private sandboxArrow = document.getElementById('sandbox-arrow')!;
+  private activeMenuMode: GameMode = 'FUN';
 
   private topHud = document.getElementById('top-hud')!;
   private bottomHud = document.getElementById('bottom-hud')!;
@@ -116,34 +124,58 @@ export class HudController {
   }
 
   private renderMissionCards(): void {
+    // Clean 4 + 4 split (Zero choice overload, symmetric 2x2 grids!)
+    const funIds = [1, 2, 3, 8];
+    const hardcoreIds = [5, 4, 6, 7];
+    const targetIds = this.activeMenuMode === 'FUN' ? funIds : hardcoreIds;
+    const list = targetIds
+      .map((id) => MISSIONS.find((m) => m.id === id))
+      .filter((m): m is MissionConfig => Boolean(m));
+
     this.missionGrid.innerHTML = '';
-    for (const m of MISSIONS) {
+    list.forEach((m, idx) => {
       const card = document.createElement('div');
-      card.className = 'mission-item';
+      const isFeatured = idx === 0;
+      card.className = `mission-item${isFeatured ? ' featured' : ''}`;
+      const badgeText =
+        this.activeMenuMode === 'FUN' && idx === 0
+          ? '⭐ 推荐首玩'
+          : this.activeMenuMode === 'HARDCORE' && idx === 0
+            ? '⭐ 硬核入门'
+            : m.difficulty;
+
       card.innerHTML = `
         <div class="mission-top">
           <span class="mission-lvl">${m.code}</span>
-          <span class="mission-diff">${m.difficulty}</span>
+          <span class="mission-diff">${badgeText}</span>
         </div>
-        <h3>${m.title}</h3>
+        <h3>${m.title.replace(/^Lv\.\d+\s*/, '')}</h3>
         <div class="mission-meta">${m.subtitle}</div>
-        <p class="mission-desc">${m.description}</p>
-        <div class="mission-actions-row">
-          <button class="mission-btn-full">🛫 完整航程</button>
-          <button class="mission-btn-final">🛬 直飞五边降落</button>
+        <div class="mission-footer-row">
+          <span class="mission-start-hint">▶ 点击直接起飞</span>
+          <button class="mission-final-link" title="跳过巡航直接从五边 3.4 NM 练习降落">🛬 仅练降落</button>
         </div>
       `;
-      card.querySelector('.mission-btn-full')!.addEventListener('click', (e) => {
+      card.querySelector('.mission-final-link')!.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.callbacks.onSelectMission(m, false);
+        this.callbacks.onSelectMission(m, true, this.activeMenuMode);
       });
-      card.querySelector('.mission-btn-final')!.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.callbacks.onSelectMission(m, true);
-      });
-      card.addEventListener('click', () => this.callbacks.onSelectMission(m, false));
+      card.addEventListener('click', () => this.callbacks.onSelectMission(m, false, this.activeMenuMode));
       this.missionGrid.appendChild(card);
-    }
+    });
+  }
+
+  private setMenuMode(mode: GameMode): void {
+    this.activeMenuMode = mode;
+    this.modeBtnFun.classList.toggle('active', mode === 'FUN');
+    this.modeBtnHardcore.classList.toggle('active', mode === 'HARDCORE');
+    this.modeBtnHardcore.classList.toggle('hardcore', mode === 'HARDCORE');
+    this.modeBanner.classList.toggle('hardcore', mode === 'HARDCORE');
+    this.modeBanner.innerHTML =
+      mode === 'FUN'
+        ? '✓ 当前：<b>娱乐爽飞版</b> — 默认开启 3D 空中引导框、热舱直接起飞；不知道选啥可点右上角「一键直接开飞」'
+        : '✓ 当前：<b>硬核机长版</b> — 默认关闭 3D 引导框（纯仪表盲降，可按 U 临时开启）、完整冷舱启动与高危系统特情';
+    this.renderMissionCards();
   }
 
   private bindUiEvents(): void {
@@ -187,10 +219,25 @@ export class HudController {
       failureMode: (document.getElementById('sb-fail') as HTMLSelectElement).value as SandboxOptions['failureMode'],
     });
     document.getElementById('btn-launch-sandbox')!.addEventListener('click', () => {
-      this.callbacks.onSelectMission(buildCustomSandboxMission(readSandboxOpts()), false);
+      this.callbacks.onSelectMission(buildCustomSandboxMission(readSandboxOpts()), false, this.activeMenuMode);
     });
     document.getElementById('btn-launch-sandbox-final')!.addEventListener('click', () => {
-      this.callbacks.onSelectMission(buildCustomSandboxMission(readSandboxOpts()), true);
+      this.callbacks.onSelectMission(buildCustomSandboxMission(readSandboxOpts()), true, this.activeMenuMode);
+    });
+
+    this.modeBtnFun.addEventListener('click', () => this.setMenuMode('FUN'));
+    this.modeBtnHardcore.addEventListener('click', () => this.setMenuMode('HARDCORE'));
+
+    document.getElementById('btn-toggle-sandbox')!.addEventListener('click', () => {
+      const hidden = this.sandboxBody.classList.toggle('hidden');
+      this.sandboxArrow.textContent = hidden ? '▾ 展开' : '▴ 收起';
+    });
+
+    // Zero-hesitation Quick Play button!
+    document.getElementById('btn-quick-play')!.addEventListener('click', () => {
+      const targetId = this.activeMenuMode === 'FUN' ? 8 : 5; // Fun -> Carrier Catapult to Lukla! Hardcore -> Cold Start ILS!
+      const mission = MISSIONS.find((m) => m.id === targetId) || MISSIONS[0];
+      this.callbacks.onSelectMission(mission, false, this.activeMenuMode);
     });
   }
 

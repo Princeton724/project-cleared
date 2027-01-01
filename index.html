@@ -147,81 +147,106 @@
         <div id="qrh-content" class="qrh-content"></div>
       </aside>
 
-      <!-- Mission Selector / Title Overlay -->
+      <!-- Mission Selector / Title Overlay (Clean 2-Mode Split: Fun vs Hardcore) -->
       <div id="menu-overlay" class="overlay">
         <div class="menu-card">
           <div class="menu-header">
-            <div class="logo-badge">RJ-200 SIMULATOR // v1.2 终极合体版 (UX + Fun & Sandbox)</div>
-            <h1>临界航班 <span>Project Cleared · v1.2</span></h1>
-            <p class="subtitle">
-              航母 3.2G 蒸汽弹射 & 摇晃甲板 · 雪山 8° 陡坡 · 乡间奶牛土路 · 自由沙盒 · 五边 3.4 NM 一键重试 · 巡航快进 · 3D 进近引导框
-            </p>
+            <div class="menu-header-row">
+              <div>
+                <div class="logo-badge">RJ-200 SIMULATOR // v1.2</div>
+                <h1>临界航班 <span>Project Cleared</span></h1>
+              </div>
+              <button id="btn-quick-play" class="quick-play-btn">⚡ 一键直接开飞</button>
+            </div>
           </div>
 
-          <!-- Custom Flight Sandbox Generator -->
-          <div class="sandbox-box">
-            <div class="sandbox-title">🛠️ 自由折腾沙盒生成器（任选起降地形 × 天气 × 特情，3 分钟开爽！）</div>
-            <div class="sandbox-controls">
-              <label>起飞地点
-                <select id="sb-dep">
-                  <option value="CARRIER" selected>⚓ 航母蒸汽弹射甲板</option>
-                  <option value="CLIFF_SLOPE">🏔️ 雪山悬崖 -8° 下坡冲崖</option>
-                  <option value="SEA_ISLAND">🏝️ 热带珊瑚小岛</option>
-                  <option value="AIRPORT">🛫 标准民航机场</option>
-                </select>
-              </label>
-              <label>降落目标
-                <select id="sb-arr">
-                  <option value="CLIFF_SLOPE" selected>🏔️ 雪山悬崖 +8° 陡坡</option>
-                  <option value="CARRIER">⚓ 摇晃航母拦阻索</option>
-                  <option value="COUNTRY_ROAD">🐄 乡间奶牛土路</option>
-                  <option value="SEA_ISLAND">🏝️ 热带珊瑚小岛</option>
-                  <option value="AIRPORT">🛬 标准民航机场</option>
-                </select>
-              </label>
-              <label>航程
-                <select id="sb-dist">
-                  <option value="7" selected>7 NM (3分钟爽局)</option>
-                  <option value="12">12 NM (标准)</option>
-                  <option value="18">18 NM (完整)</option>
-                </select>
-              </label>
-              <label>时间
-                <select id="sb-time">
-                  <option value="DAY" selected>☀️ 昼间</option>
-                  <option value="DUSK">🌅 黄昏晚霞</option>
-                  <option value="NIGHT">🌙 夜间星空</option>
-                </select>
-              </label>
-              <label>天气
-                <select id="sb-weather">
-                  <option value="CLEAR">☀️ 晴朗</option>
-                  <option value="RAIN">🌧️ 暴雨</option>
-                  <option value="STORM" selected>⚡ 雷暴闪电</option>
-                  <option value="HAIL">🧊 暴风冰雹</option>
-                </select>
-              </label>
-              <label>特情
-                <select id="sb-fail">
-                  <option value="NONE" selected>无故障</option>
-                  <option value="ENG2_FIRE">🔥 单发火警</option>
-                  <option value="ICE_HYD">❄️ 结冰+卡轮</option>
-                </select>
-              </label>
-              <button id="btn-launch-sandbox" class="sandbox-launch-btn">🚀 启动沙盒</button>
-              <button id="btn-launch-sandbox-final" class="sandbox-launch-btn alt">🛬 沙盒直飞五边</button>
-            </div>
+          <!-- Clean 2-Version Mode Switcher -->
+          <div class="mode-switcher">
+            <button id="mode-btn-fun" class="mode-tab active">
+              <span class="mode-icon">🎉</span>
+              <span class="mode-info">
+                <strong>娱乐爽飞版</strong>
+                <small>热舱即飞 · 3D 空中引导框 · 航母弹射/奶牛土路/雪山陡坡</small>
+              </span>
+            </button>
+            <button id="mode-btn-hardcore" class="mode-tab">
+              <span class="mode-icon">✈️</span>
+              <span class="mode-info">
+                <strong>硬核机长版</strong>
+                <small>完整冷舱启动 · 纯仪表盲降 · 结冰/单发火警/液压卡轮</small>
+              </span>
+            </button>
+          </div>
+
+          <div id="mode-banner" class="mode-banner">
+            ✓ 当前模式：<b>娱乐爽飞版</b>（已开启 3D 进近引导框，点任意卡片直接起飞，或点右上角「练降落」直飞五边）
           </div>
 
           <div id="mission-grid" class="mission-grid"></div>
 
+          <!-- Collapsible Custom Flight Sandbox (Hidden by default to eliminate clutter!) -->
+          <div class="sandbox-drawer">
+            <button id="btn-toggle-sandbox" class="sandbox-toggle-btn">
+              <span>🛠️ 自定义自由沙盒（任选起降地形 × 天气 × 故障）</span>
+              <span id="sandbox-arrow">▾ 展开</span>
+            </button>
+            <div id="sandbox-body" class="sandbox-box hidden">
+              <div class="sandbox-controls">
+                <label>起飞地点
+                  <select id="sb-dep">
+                    <option value="CARRIER" selected>⚓ 航母蒸汽弹射甲板</option>
+                    <option value="CLIFF_SLOPE">🏔️ 雪山悬崖 -8° 下坡冲崖</option>
+                    <option value="SEA_ISLAND">🏝️ 热带珊瑚小岛</option>
+                    <option value="AIRPORT">🛫 标准民航机场</option>
+                  </select>
+                </label>
+                <label>降落目标
+                  <select id="sb-arr">
+                    <option value="CLIFF_SLOPE" selected>🏔️ 雪山悬崖 +8° 陡坡</option>
+                    <option value="CARRIER">⚓ 摇晃航母拦阻索</option>
+                    <option value="COUNTRY_ROAD">🐄 乡间奶牛土路</option>
+                    <option value="SEA_ISLAND">🏝️ 热带珊瑚小岛</option>
+                    <option value="AIRPORT">🛬 标准民航机场</option>
+                  </select>
+                </label>
+                <label>航程
+                  <select id="sb-dist">
+                    <option value="7" selected>7 NM (3分钟爽局)</option>
+                    <option value="12">12 NM (标准)</option>
+                    <option value="18">18 NM (完整)</option>
+                  </select>
+                </label>
+                <label>时间
+                  <select id="sb-time">
+                    <option value="DAY" selected>☀️ 昼间</option>
+                    <option value="DUSK">🌅 黄昏晚霞</option>
+                    <option value="NIGHT">🌙 夜间星空</option>
+                  </select>
+                </label>
+                <label>天气
+                  <select id="sb-weather">
+                    <option value="CLEAR">☀️ 晴朗</option>
+                    <option value="RAIN">🌧️ 暴雨</option>
+                    <option value="STORM" selected>⚡ 雷暴闪电</option>
+                    <option value="HAIL">🧊 暴风冰雹</option>
+                  </select>
+                </label>
+                <label>特情
+                  <select id="sb-fail">
+                    <option value="NONE" selected>无故障</option>
+                    <option value="ENG2_FIRE">🔥 单发火警</option>
+                    <option value="ICE_HYD">❄️ 结冰+卡轮</option>
+                  </select>
+                </label>
+                <button id="btn-launch-sandbox" class="sandbox-launch-btn">🚀 启动沙盒</button>
+                <button id="btn-launch-sandbox-final" class="sandbox-launch-btn alt">🛬 直飞五边</button>
+              </div>
+            </div>
+          </div>
+
           <div class="menu-footer">
             <div class="device-status" id="menu-gamepad-status">
-              🎮 未检测到手柄 — 可随时插入 Xbox/PS 手柄或 USB 飞行摇杆，或按 Space 使用鼠标虚拟操纵盘
-            </div>
-            <div class="menu-tips">
-              <span>🛫 建议先选 <b>Lv.1</b> 体验起飞，随时按 <b>5</b> 切换外部 3D 第三视角观察机身与跑道</span>
-              <span>📌 左上角自带实时起飞/降落步骤指引，按 <b>Tab</b> 随时查看完整检查单</span>
+              🎮 支持手柄/飞行摇杆、Space 鼠标虚拟操纵盘与键鼠 · 按 5 随时切外部 3D 视角 · 按 Esc 随时暂停
             </div>
           </div>
         </div>
