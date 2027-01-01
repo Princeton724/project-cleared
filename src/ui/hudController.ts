@@ -3,10 +3,10 @@ import { AircraftState, FdmReport, FlightInput, FlightPhase, MissionConfig, Runw
 import { buildCustomSandboxMission, MISSIONS, SandboxOptions } from '../scenarios/missions';
 
 const WEATHER_LABELS: Record<WeatherPreset, string> = {
-  CLEAR: '☀️ 晴朗',
-  RAIN: '🌧️ 暴雨',
-  STORM: '⚡ 雷暴闪电',
-  HAIL: '🧊 暴风冰雹',
+  CLEAR: '晴朗',
+  RAIN: '暴雨',
+  STORM: '雷暴',
+  HAIL: '冰雹',
 };
 
 const PHASE_LABELS: Record<FlightPhase, string> = {
@@ -139,9 +139,9 @@ export class HudController {
       card.className = `mission-item${isFeatured ? ' featured' : ''}`;
       const badgeText =
         this.activeMenuMode === 'FUN' && idx === 0
-          ? '⭐ 推荐首玩'
+          ? '推荐首玩'
           : this.activeMenuMode === 'HARDCORE' && idx === 0
-            ? '⭐ 硬核入门'
+            ? '硬核入门'
             : m.difficulty;
 
       card.innerHTML = `
@@ -152,8 +152,8 @@ export class HudController {
         <h3>${m.title.replace(/^Lv\.\d+\s*/, '')}</h3>
         <div class="mission-meta">${m.subtitle}</div>
         <div class="mission-footer-row">
-          <span class="mission-start-hint">▶ 点击直接起飞</span>
-          <button class="mission-final-link" title="跳过巡航直接从五边 3.4 NM 练习降落">🛬 仅练降落</button>
+          <span class="mission-start-hint">点击起飞 →</span>
+          <button class="mission-final-link" title="跳过巡航直接从五边 3.4 NM 练习降落">仅练降落</button>
         </div>
       `;
       card.querySelector('.mission-final-link')!.addEventListener('click', (e) => {
@@ -173,8 +173,8 @@ export class HudController {
     this.modeBanner.classList.toggle('hardcore', mode === 'HARDCORE');
     this.modeBanner.innerHTML =
       mode === 'FUN'
-        ? '✓ 当前：<b>娱乐爽飞版</b> — 默认开启 3D 空中引导框、热舱直接起飞；不知道选啥可点右上角「一键直接开飞」'
-        : '✓ 当前：<b>硬核机长版</b> — 默认关闭 3D 引导框（纯仪表盲降，可按 U 临时开启）、完整冷舱启动与高危系统特情';
+        ? '当前为 <b>娱乐爽飞版</b> — 已启用 3D 空中进近引导框与热舱启动；点击任意航线直接执飞'
+        : '当前为 <b>硬核机长版</b> — 已切换纯仪表盲降（按 U 可临时开启引导框），启用冷舱启动与系统故障';
     this.renderMissionCards();
   }
 
@@ -230,7 +230,7 @@ export class HudController {
 
     document.getElementById('btn-toggle-sandbox')!.addEventListener('click', () => {
       const hidden = this.sandboxBody.classList.toggle('hidden');
-      this.sandboxArrow.textContent = hidden ? '▾ 展开' : '▴ 收起';
+      this.sandboxArrow.textContent = hidden ? '展开' : '收起';
     });
 
     // Zero-hesitation Quick Play button!
@@ -276,17 +276,19 @@ export class HudController {
   }
 
   public setAudioBtnState(muted: boolean): void {
-    this.btnAudio.textContent = muted ? '🔇' : '🔊';
+    this.btnAudio.innerHTML = muted
+      ? '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 6v4h3l4 3V3l-4 3h-3z"/><path d="M11.5 6l3 4M14.5 6l-3 4"/></svg>'
+      : '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 6v4h3l4 3V3l-4 3h-3z"/><path d="M12 5.5a3.5 3.5 0 010 5"/></svg>';
   }
 
   public setTimeScaleState(scale: number): void {
-    this.btnTimeScale.textContent = `⏩ ${scale}x`;
+    this.btnTimeScale.textContent = `${scale}× 速`;
     this.btnTimeScale.classList.toggle('fast-active', scale > 1);
   }
 
   public setGuidesState(on: boolean): void {
-    this.btnGuides.textContent = on ? '🟦 引导框' : '⬜ 引导:关';
-    this.btnGuides.classList.toggle('active-guide', on);
+    this.btnGuides.textContent = on ? '引导框' : '引导关';
+    this.btnGuides.classList.toggle('active-soft', on);
   }
 
   public setPaused(paused: boolean): void {
@@ -391,11 +393,11 @@ export class HudController {
 
     // 4. Input badge & ATC & Intercom
     if (input.inputSource === 'GAMEPAD') {
-      this.inputBadge.textContent = '🎮 手柄';
+      this.inputBadge.textContent = '手柄';
     } else if (input.inputSource === 'VIRTUAL_YOKE') {
-      this.inputBadge.textContent = '🕹️ 虚拟杆';
+      this.inputBadge.textContent = '虚拟杆';
     } else {
-      this.inputBadge.textContent = '⌨️ 键鼠';
+      this.inputBadge.textContent = '键鼠';
     }
 
     this.atcText.textContent = s.atcMessage;

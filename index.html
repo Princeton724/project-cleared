@@ -3,23 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>临界航班 Project Cleared — RJ-200 3D 驾驶舱模拟</title>
+    <title>临界航班 Project Cleared — RJ-200 3D 飞行模拟</title>
   </head>
   <body>
     <div id="app">
       <canvas id="scene-canvas"></canvas>
 
-      <!-- Weather Atmospheric Screen Overlays (Lightning Flash & Hail Windshield Frost) -->
+      <!-- Weather Atmospheric Screen Overlays -->
       <div id="lightning-flash"></div>
       <div id="frost-overlay"></div>
 
-      <!-- Virtual Yoke Reticle (Visible when Space toggles Mouse Virtual Yoke) -->
+      <!-- Virtual Yoke Reticle -->
       <div id="virtual-yoke-overlay" class="hidden">
         <div class="vy-box">
           <div class="vy-cross-h"></div>
           <div class="vy-cross-v"></div>
           <div id="vy-dot" class="vy-dot"></div>
-          <div class="vy-label">鼠标虚拟操纵盘 (Space 切回点舱)</div>
+          <div class="vy-label">VIRTUAL YOKE · 按 SPACE 切回点舱</div>
         </div>
       </div>
 
@@ -30,223 +30,255 @@
         <div id="trm-dist" class="trm-dist">5.2 NM</div>
       </div>
 
-      <!-- Hover Tooltip & Gamepad Pure Cursor -->
+      <!-- Hover Tooltip & Gamepad Cursor -->
       <div id="cockpit-tooltip" class="hidden"></div>
       <div id="gamepad-cursor" class="hidden"></div>
 
-      <!-- Top ATC & Camera Bar -->
-      <div id="top-hud" class="hidden">
-        <div class="hud-left">
-          <button id="btn-menu" class="hud-btn" title="返回关卡菜单">☰ 菜单</button>
+      <!-- Top Floating Glass HUD Bar (3 Clean Detached Clusters) -->
+      <header id="top-hud" class="hidden">
+        <div class="hud-cluster">
+          <button id="btn-menu" class="hud-btn icon-only" title="返回航线菜单">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M2 4h12M2 8h12M2 12h12"/>
+            </svg>
+          </button>
+          <div class="hud-divider"></div>
           <div id="camera-tabs" class="cam-tabs">
-            <button data-cam="0" class="cam-btn active">1 主仪表</button>
-            <button data-cam="1" class="cam-btn">2 顶板</button>
-            <button data-cam="2" class="cam-btn">3 油门台</button>
-            <button data-cam="3" class="cam-btn">4 窗外</button>
-            <button data-cam="4" class="cam-btn cam-ext">5 外部3D</button>
+            <button data-cam="0" class="cam-btn active"><span>1</span>主仪表</button>
+            <button data-cam="1" class="cam-btn"><span>2</span>顶板</button>
+            <button data-cam="2" class="cam-btn"><span>3</span>油门台</button>
+            <button data-cam="3" class="cam-btn"><span>4</span>窗外</button>
+            <button data-cam="4" class="cam-btn"><span>5</span>外部 3D</button>
           </div>
+          <div class="hud-divider"></div>
           <button id="btn-toggle-yoke" class="hud-btn" title="隐藏/显示驾驶盘 (H)">驾驶盘</button>
         </div>
 
         <div id="atc-bar" class="atc-bar">
+          <span class="atc-dot"></span>
           <span class="atc-tag">ATC</span>
           <span id="atc-text">准备就绪，等待放行...</span>
-          <button id="btn-atc-ack" class="atc-ack hidden">复诵 (C)</button>
+          <button id="btn-atc-ack" class="atc-ack hidden">复诵 C</button>
         </div>
 
-        <div class="hud-right">
-          <button id="btn-timescale" class="hud-btn" title="巡航快进 (T)：1x / 2x / 4x">⏩ 1x</button>
-          <button id="btn-guides" class="hud-btn active-guide" title="开关 3D 空中进近引导框 (U)">🟦 引导框</button>
-          <button id="btn-weather" class="hud-btn weather-btn" title="实时切换天气：晴/暴雨/闪电雷暴/冰雹">☀️ 晴朗</button>
+        <div class="hud-cluster">
+          <button id="btn-timescale" class="hud-btn mono-btn" title="巡航快进 (T)：1x / 2x / 4x">1× 速</button>
+          <button id="btn-guides" class="hud-btn active-soft" title="开关 3D 空中进近引导框 (U)">引导框</button>
+          <button id="btn-weather" class="hud-btn" title="实时切换天气：晴朗 / 暴雨 / 雷暴 / 冰雹">晴朗</button>
+          <div class="hud-divider"></div>
           <span id="input-badge" class="badge">键鼠</span>
-          <button id="btn-qrh" class="hud-btn warn-outline">检查单 (Tab)</button>
-          <button id="btn-audio" class="hud-btn" title="音效开关 (M)">🔊</button>
+          <button id="btn-qrh" class="hud-btn accent-soft" title="检查单与排障手册 (Tab)">检查单</button>
+          <button id="btn-audio" class="hud-btn icon-only" title="音效开关 (M)">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M2.5 6v4h3l4 3V3l-4 3h-3z"/><path d="M12 5.5a3.5 3.5 0 010 5"/>
+            </svg>
+          </button>
         </div>
-      </div>
+      </header>
 
-      <!-- Left Live Flight Phase Guidance Card (Clear Takeoff / Climb / Approach Status!) -->
-      <div id="guidance-card" class="guidance-card hidden">
+      <!-- Left Live Flight Phase Guidance Card -->
+      <section id="guidance-card" class="guidance-card hidden">
         <div class="guidance-head">
           <span id="guidance-phase-pill" class="phase-pill">航前准备</span>
           <span id="guidance-dest" class="guidance-dest">DME -- NM</span>
         </div>
         <div id="guidance-alert" class="guidance-alert hidden"></div>
         <div id="guidance-steps" class="guidance-steps"></div>
-      </div>
+      </section>
 
-      <!-- Left Vertical Throttle & Reverse Quick Gauge -->
+      <!-- Left Vertical Throttle & Reverse Precision Gauge -->
       <div id="throttle-gauge" class="throttle-gauge hidden">
-        <div class="tg-label">油门</div>
+        <div class="tg-label">THR</div>
         <div class="tg-track">
           <div class="tg-rev-zone"></div>
           <div id="tg-fill" class="tg-fill"></div>
           <div id="tg-marker" class="tg-marker"></div>
         </div>
         <div id="tg-val" class="tg-val">0%</div>
-        <div class="tg-keys">R↑ F↓</div>
+        <div class="tg-keys">R / F</div>
       </div>
 
-      <!-- Exterior 3D Chase View Minimal Aviation HUD (Auto-shown in View 5) -->
+      <!-- Exterior 3D Chase View Minimal Aviation HUD -->
       <div id="ext-hud" class="ext-hud hidden">
         <div class="ext-horizon-wrap">
           <div id="ext-horizon-line" class="ext-horizon-line"></div>
           <div class="ext-center-mark"></div>
         </div>
         <div id="ext-callout" class="ext-callout hidden"></div>
-        <div class="ext-hint">外部 3D 视角 · 右键拖动 360° 环绕飞机 · 滚轮拉近拉远 · 按 1 返回驾驶舱</div>
+        <div class="ext-hint">外部 3D 机位 · 右键 360° 环绕 · 滚轮缩放 · 按 1 返回驾驶舱</div>
       </div>
 
       <!-- Cabin Intercom Toast -->
       <div id="intercom-toast" class="hidden">
-        <span class="ic-tag">客舱内话</span>
+        <span class="ic-tag">CABIN</span>
         <span id="intercom-text"></span>
       </div>
 
-      <!-- Bottom Compact Aviation Instrument Strip -->
-      <div id="bottom-hud" class="hidden">
-        <div class="telemetry-strip" id="telemetry-strip">
-          <div class="pill"><span class="p-k">IAS</span><strong id="hud-ias">0</strong><span class="p-u">kt</span></div>
-          <div class="pill"><span class="p-k">ALT</span><strong id="hud-alt">0</strong><span class="p-u">ft</span></div>
-          <div class="pill"><span class="p-k">V/S</span><strong id="hud-vs">0</strong><span class="p-u">fpm</span></div>
-          <div class="pill"><span class="p-k">HDG</span><strong id="hud-hdg">090</strong><span class="p-u">°</span></div>
-          <div class="pill"><span class="p-k">仰角</span><strong id="hud-pitch">0.0</strong><span class="p-u">°</span></div>
-          <div class="pill"><span class="p-k">N1</span><strong id="hud-n1">0/0</strong><span class="p-u">%</span></div>
-          <div class="pill"><span class="p-k">襟翼</span><strong id="hud-flap">0°</strong></div>
-          <div class="pill"><span class="p-k">配平</span><strong id="hud-trim">0.0°</strong></div>
-          <div class="pill"><span class="p-k">起落架</span><strong id="hud-gear">下放</strong></div>
-          <div class="pill"><span class="p-k">刹车</span><strong id="hud-brk">驻车</strong></div>
+      <!-- Bottom Unified Glass Instrument Dock -->
+      <footer id="bottom-hud" class="hidden">
+        <div class="telemetry-dock" id="telemetry-strip">
+          <div class="t-cell"><span class="p-k">IAS</span><strong id="hud-ias">0</strong><span class="p-u">KT</span></div>
+          <div class="t-sep"></div>
+          <div class="t-cell"><span class="p-k">ALT</span><strong id="hud-alt">0</strong><span class="p-u">FT</span></div>
+          <div class="t-sep"></div>
+          <div class="t-cell"><span class="p-k">V/S</span><strong id="hud-vs">0</strong><span class="p-u">FPM</span></div>
+          <div class="t-sep"></div>
+          <div class="t-cell"><span class="p-k">HDG</span><strong id="hud-hdg">090</strong><span class="p-u">°</span></div>
+          <div class="t-sep"></div>
+          <div class="t-cell"><span class="p-k">PITCH</span><strong id="hud-pitch">0.0</strong><span class="p-u">°</span></div>
+          <div class="t-sep"></div>
+          <div class="t-cell"><span class="p-k">N1</span><strong id="hud-n1">0/0</strong><span class="p-u">%</span></div>
+          <div class="t-sep"></div>
+          <div class="t-cell"><span class="p-k">FLAPS</span><strong id="hud-flap">0°</strong></div>
+          <div class="t-sep"></div>
+          <div class="t-cell"><span class="p-k">TRIM</span><strong id="hud-trim">0.0°</strong></div>
+          <div class="t-sep"></div>
+          <div class="t-cell"><span class="p-k">GEAR</span><strong id="hud-gear">下放</strong></div>
+          <div class="t-sep"></div>
+          <div class="t-cell"><span class="p-k">BRK</span><strong id="hud-brk">驻车</strong></div>
         </div>
         <div class="controls-hint">
-          <span><b>P</b> 驻车刹</span>
-          <span><b>R/F</b> 油门/反推</span>
-          <span><b>S/W</b> 抬头/低头</span>
+          <span><b>P</b> 驻车</span>
+          <span><b>R/F</b> 油门反推</span>
+          <span><b>S/W</b> 俯仰</span>
           <span><b>A/D</b> 滚转</span>
           <span><b>Q/E</b> 方向舵</span>
           <span><b>Z/X</b> 配平</span>
           <span><b>G</b> 起落架</span>
           <span><b>[/]</b> 襟翼</span>
           <span><b>B</b> 脚刹</span>
-          <span><b>Space</b> 虚拟摇杆</span>
-          <span><b>O</b> AP / <b>I</b> 防冰 / <b>/</b> 减速板</span>
-          <span><b>T</b> 快进 / <b>U</b> 引导框 / <b>Esc</b> 暂停</span>
-          <span><b>1~5</b> 切视角</span>
+          <span><b>Space</b> 虚拟杆</span>
+          <span><b>O</b> AP · <b>I</b> 防冰 · <b>/</b> 减速板 · <b>T</b> 快进 · <b>Esc</b> 暂停</span>
         </div>
-      </div>
+      </footer>
 
       <!-- QRH & Checklist Kneeboard -->
       <aside id="qrh-panel" class="qrh-panel hidden">
         <div class="qrh-header">
-          <span>RJ-200 机长膝板 (Checklist & QRH)</span>
+          <span>RJ-200 机长膝板 · CHECKLIST &amp; QRH</span>
           <button id="btn-close-qrh" class="icon-btn">✕</button>
         </div>
         <div class="qrh-tabs">
-          <button id="tab-checklist" class="qrh-tab active">正常流程检查单</button>
+          <button id="tab-checklist" class="qrh-tab active">正常检查单</button>
           <button id="tab-emergency" class="qrh-tab">特情排障 QRH</button>
-          <button id="tab-controls" class="qrh-tab">手柄/操作指南</button>
+          <button id="tab-controls" class="qrh-tab">操控说明</button>
         </div>
         <div id="qrh-content" class="qrh-content"></div>
       </aside>
 
-      <!-- Mission Selector / Title Overlay (Clean 2-Mode Split: Fun vs Hardcore) -->
+      <!-- Mission Selector / Refined Aviation Briefing Title Overlay -->
       <div id="menu-overlay" class="overlay">
         <div class="menu-card">
           <div class="menu-header">
             <div class="menu-header-row">
-              <div>
-                <div class="logo-badge">RJ-200 SIMULATOR // v1.2</div>
-                <h1>临界航班 <span>Project Cleared</span></h1>
+              <div class="brand-block">
+                <div class="logo-eyebrow">RJ-200 FLIGHT OPERATIONS · V1.2</div>
+                <h1>临界航班 <span>PROJECT CLEARED</span></h1>
               </div>
-              <button id="btn-quick-play" class="quick-play-btn">⚡ 一键直接开飞</button>
+              <button id="btn-quick-play" class="quick-play-btn">
+                <span>立即起飞</span>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M3 8h10M9 4l4 4-4 4"/>
+                </svg>
+              </button>
             </div>
           </div>
 
-          <!-- Clean 2-Version Mode Switcher -->
+          <!-- Clean Architectural 2-Version Mode Switcher -->
           <div class="mode-switcher">
             <button id="mode-btn-fun" class="mode-tab active">
-              <span class="mode-icon">🎉</span>
-              <span class="mode-info">
-                <strong>娱乐爽飞版</strong>
-                <small>热舱即飞 · 3D 空中引导框 · 航母弹射/奶牛土路/雪山陡坡</small>
-              </span>
+              <div class="mode-indicator"></div>
+              <div class="mode-info">
+                <div class="mode-title-row">
+                  <strong>娱乐爽飞版</strong>
+                  <span class="mode-tag">ARCADE ASSIST</span>
+                </div>
+                <small>热舱即飞 · 3D 进近引导框 · 航母弹射、乡间土路与雪山陡坡</small>
+              </div>
             </button>
             <button id="mode-btn-hardcore" class="mode-tab">
-              <span class="mode-icon">✈️</span>
-              <span class="mode-info">
-                <strong>硬核机长版</strong>
-                <small>完整冷舱启动 · 纯仪表盲降 · 结冰/单发火警/液压卡轮</small>
-              </span>
+              <div class="mode-indicator"></div>
+              <div class="mode-info">
+                <div class="mode-title-row">
+                  <strong>硬核机长版</strong>
+                  <span class="mode-tag">PRO SIM</span>
+                </div>
+                <small>完整冷舱启动 · 纯仪表盲降 · 结冰、单发火警与液压失压</small>
+              </div>
             </button>
           </div>
 
           <div id="mode-banner" class="mode-banner">
-            ✓ 当前模式：<b>娱乐爽飞版</b>（已开启 3D 进近引导框，点任意卡片直接起飞，或点右上角「练降落」直飞五边）
+            当前为 <b>娱乐爽飞版</b> — 已启用 3D 空中进近引导框与热舱启动；点击任意航线直接执飞
           </div>
 
           <div id="mission-grid" class="mission-grid"></div>
 
-          <!-- Collapsible Custom Flight Sandbox (Hidden by default to eliminate clutter!) -->
+          <!-- Subtle Collapsible Custom Flight Sandbox -->
           <div class="sandbox-drawer">
             <button id="btn-toggle-sandbox" class="sandbox-toggle-btn">
-              <span>🛠️ 自定义自由沙盒（任选起降地形 × 天气 × 故障）</span>
-              <span id="sandbox-arrow">▾ 展开</span>
+              <span>自定义自由沙盒 · 组合起降跑道、时段、天气与故障</span>
+              <span id="sandbox-arrow" class="drawer-caret">展开</span>
             </button>
             <div id="sandbox-body" class="sandbox-box hidden">
               <div class="sandbox-controls">
                 <label>起飞地点
                   <select id="sb-dep">
-                    <option value="CARRIER" selected>⚓ 航母蒸汽弹射甲板</option>
-                    <option value="CLIFF_SLOPE">🏔️ 雪山悬崖 -8° 下坡冲崖</option>
-                    <option value="SEA_ISLAND">🏝️ 热带珊瑚小岛</option>
-                    <option value="AIRPORT">🛫 标准民航机场</option>
+                    <option value="CARRIER" selected>航母蒸汽弹射甲板</option>
+                    <option value="CLIFF_SLOPE">雪山悬崖 -8° 下坡</option>
+                    <option value="SEA_ISLAND">热带珊瑚小岛</option>
+                    <option value="AIRPORT">标准民航机场</option>
                   </select>
                 </label>
                 <label>降落目标
                   <select id="sb-arr">
-                    <option value="CLIFF_SLOPE" selected>🏔️ 雪山悬崖 +8° 陡坡</option>
-                    <option value="CARRIER">⚓ 摇晃航母拦阻索</option>
-                    <option value="COUNTRY_ROAD">🐄 乡间奶牛土路</option>
-                    <option value="SEA_ISLAND">🏝️ 热带珊瑚小岛</option>
-                    <option value="AIRPORT">🛬 标准民航机场</option>
+                    <option value="CLIFF_SLOPE" selected>雪山悬崖 +8° 陡坡</option>
+                    <option value="CARRIER">摇晃航母拦阻索</option>
+                    <option value="COUNTRY_ROAD">乡间奶牛土路</option>
+                    <option value="SEA_ISLAND">热带珊瑚小岛</option>
+                    <option value="AIRPORT">标准民航机场</option>
                   </select>
                 </label>
                 <label>航程
                   <select id="sb-dist">
-                    <option value="7" selected>7 NM (3分钟爽局)</option>
+                    <option value="7" selected>7 NM (短途)</option>
                     <option value="12">12 NM (标准)</option>
                     <option value="18">18 NM (完整)</option>
                   </select>
                 </label>
-                <label>时间
+                <label>时段
                   <select id="sb-time">
-                    <option value="DAY" selected>☀️ 昼间</option>
-                    <option value="DUSK">🌅 黄昏晚霞</option>
-                    <option value="NIGHT">🌙 夜间星空</option>
+                    <option value="DAY" selected>昼间</option>
+                    <option value="DUSK">黄昏</option>
+                    <option value="NIGHT">夜间</option>
                   </select>
                 </label>
                 <label>天气
                   <select id="sb-weather">
-                    <option value="CLEAR">☀️ 晴朗</option>
-                    <option value="RAIN">🌧️ 暴雨</option>
-                    <option value="STORM" selected>⚡ 雷暴闪电</option>
-                    <option value="HAIL">🧊 暴风冰雹</option>
+                    <option value="CLEAR">晴朗</option>
+                    <option value="RAIN">暴雨</option>
+                    <option value="STORM" selected>雷暴闪电</option>
+                    <option value="HAIL">暴风冰雹</option>
                   </select>
                 </label>
                 <label>特情
                   <select id="sb-fail">
                     <option value="NONE" selected>无故障</option>
-                    <option value="ENG2_FIRE">🔥 单发火警</option>
-                    <option value="ICE_HYD">❄️ 结冰+卡轮</option>
+                    <option value="ENG2_FIRE">单发火警</option>
+                    <option value="ICE_HYD">结冰 + 卡轮</option>
                   </select>
                 </label>
-                <button id="btn-launch-sandbox" class="sandbox-launch-btn">🚀 启动沙盒</button>
-                <button id="btn-launch-sandbox-final" class="sandbox-launch-btn alt">🛬 直飞五边</button>
+                <div class="sandbox-btn-group">
+                  <button id="btn-launch-sandbox" class="primary-btn">启动沙盒</button>
+                  <button id="btn-launch-sandbox-final" class="secondary-btn">直飞五边</button>
+                </div>
               </div>
             </div>
           </div>
 
           <div class="menu-footer">
             <div class="device-status" id="menu-gamepad-status">
-              🎮 支持手柄/飞行摇杆、Space 鼠标虚拟操纵盘与键鼠 · 按 5 随时切外部 3D 视角 · 按 Esc 随时暂停
+              外设支持：Xbox/PS 手柄、USB 飞行摇杆、Space 鼠标虚拟操纵盘 · 按 5 切外部 3D 视角 · Esc 暂停
             </div>
           </div>
         </div>
@@ -255,14 +287,14 @@
       <!-- Esc Pause Overlay -->
       <div id="pause-overlay" class="overlay hidden">
         <div class="pause-card">
-          <div class="logo-badge">FLIGHT PAUSED // v1.2</div>
+          <div class="logo-eyebrow">SIMULATION PAUSED</div>
           <h2>飞行已暂停</h2>
-          <p class="subtitle">按 Esc 随时继续执飞，或一键跳至五边进近练习降落</p>
+          <p class="subtitle">按 Esc 返回驾驶舱，或直接切入五边 3.4 NM 练习降落</p>
           <div class="pause-actions">
-            <button id="btn-pause-resume" class="primary-btn">▶ 继续飞行 (Esc)</button>
-            <button id="btn-pause-final" class="primary-btn alt">🛬 从五边 3.4 NM 重练降落</button>
-            <button id="btn-pause-restart" class="secondary-btn">🔄 从头重飞本关</button>
-            <button id="btn-pause-menu" class="secondary-btn">☰ 返回航线菜单</button>
+            <button id="btn-pause-resume" class="primary-btn">继续飞行</button>
+            <button id="btn-pause-final" class="secondary-btn">从五边 3.4 NM 重练降落</button>
+            <button id="btn-pause-restart" class="ghost-btn">从头重飞本航线</button>
+            <button id="btn-pause-menu" class="ghost-btn">返回航线选择</button>
           </div>
         </div>
       </div>
@@ -272,7 +304,7 @@
         <div class="debrief-card">
           <div class="debrief-top">
             <div>
-              <div class="logo-badge">FDM BLACKBOX REPORT</div>
+              <div class="logo-eyebrow">FDM BLACKBOX TELEMETRY REPORT</div>
               <h2 id="debrief-title">航班结算报告</h2>
               <p id="debrief-subtitle" class="subtitle"></p>
             </div>
@@ -283,10 +315,10 @@
           <div id="debrief-events" class="debrief-events"></div>
 
           <div class="debrief-actions">
-            <button id="btn-retry-final" class="primary-btn" style="background:#f59e0b;color:#111;">🛬 从五边进近重试 (3.4 NM)</button>
-            <button id="btn-retry" class="primary-btn">从头重新执飞</button>
-            <button id="btn-next-mission" class="primary-btn alt">下一关航线</button>
-            <button id="btn-debrief-menu" class="secondary-btn">返回航线选择</button>
+            <button id="btn-retry-final" class="primary-btn">从五边重试 (3.4 NM)</button>
+            <button id="btn-retry" class="secondary-btn">从头重飞</button>
+            <button id="btn-next-mission" class="secondary-btn accent-border">下一航线</button>
+            <button id="btn-debrief-menu" class="ghost-btn">返回菜单</button>
           </div>
         </div>
       </div>

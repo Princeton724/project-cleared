@@ -128,7 +128,7 @@ export class ApproachGuides {
       this.markerEl.classList.remove('hidden');
       this.markerEl.style.left = `${clampedX}px`;
       this.markerEl.style.top = `${clampedY}px`;
-      this.markerNameEl.textContent = arr.style === 'CARRIER' ? `⚓ ${arr.name}` : `🛬 ${arr.name}`;
+      this.markerNameEl.textContent = arr.name;
       this.markerDistEl.textContent = `${s.distToDestNm.toFixed(1)} NM`;
     } else {
       this.markerEl.classList.add('hidden');
