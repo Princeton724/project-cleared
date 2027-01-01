@@ -1,0 +1,741 @@
+import * as THREE from 'three';
+import {
+  AircraftState,
+  EicasMessage,
+  FailureInstance,
+  FdmReport,
+  MissionConfig,
+} from '../core/types';
+import { FT_TO_M, NM_TO_M } from '../scenarios/missions';
+import { getRunwayCoords, isOnAnyRunway } from '../physics/flightModel';
+
+function wrapDeg(deg: number): number {
+  let d = deg % 360;
+  if (d < 0) d += 360;
+  return d;
+}
+
+export function createInitialAircraftState(mission: MissionConfig): AircraftState {
+  const dep = mission.departure;
+  const hRad = THREE.MathUtils.degToRad(dep.headingDeg);
+  const fx = Math.sin(hRad);
+  const fz = -Math.cos(hRad);
+  const rx = Math.cos(hRad);
+  const rz = Math.sin(hRad);
+
+  // Hold-short starts slightly right and angled 32° toward runway threshold
+  const alongOffset = mission.startOnHoldShort ? 45 : 70;
+  const crossOffset = mission.startOnHoldShort ? 38 : 0;
+  const startHeading = mission.startOnHoldShort ? wrapDeg(dep.headingDeg - 32) : dep.headingDeg;
+
+  const startX = dep.x + fx * alongOffset + rx * crossOffset;
+  const startZ = dep.z + fz * alongOffset + rz * crossOffset;
+  const hot = !mission.coldStart;
+
+  const failures: FailureInstance[] = mission.failures.map((f) => ({
+    type: f.type,
+    stage: 'PENDING',
+    timerSec: 0,
+    precursorSec: f.precursorSec,
+  }));
+
+  return {
+    x: startX,
+    y: dep.elevationM + 2.2,
+    z: startZ,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    headingRad: THREE.MathUtils.degToRad(startHeading),
+    pitchRad: 0,
+    bankRad: 0,
+    pitchRate: 0,
+    rollRate: 0,
+    yawRate: 0,
+
+    iasKts: 0,
+    displayedIasKts: 0,
+    tasKts: 0,
+    groundSpeedKts: 0,
+    altitudeFt: dep.elevationM / FT_TO_M,
+    aglFt: 0,
+    vsFpm: 0,
+    aoaDeg: 0,
+    slipDeg: 0,
+    gForce: 1.0,
+    oatC: mission.oatGroundC,
+
+    gearPos: 1,
+    gearJammed: false,
+    flapDeg: hot ? 15 : 0,
+    flapJammed: false,
+    speedbrakePos: 0,
+    elevatorDeflection: 0,
+    aileronDeflection: 0,
+    rudderDeflection: 0,
+
+    onGround: true,
+    mainGearCompression: 0.2,
+    noseGearCompression: 0.2,
+    inGroundEffect: false,
+    stallWarning: false,
+    stalling: false,
+    overspeed: false,
+
+    engines: [
+      {
+        n1: hot ? 22 : 0,
+        n2: hot ? 62 : 0,
+        egt: hot ? 430 : mission.oatGroundC,
+        oilTemp: hot ? 80 : mission.oatGroundC,
+        thrustN: 0,
+        running: hot,
+        starting: false,
+        firePrecursor: false,
+        onFire: false,
+        extinguished: false,
+        failed: false,
+      },
+      {
+        n1: hot ? 22 : 0,
+        n2: hot ? 62 : 0,
+        egt: hot ? 430 : mission.oatGroundC,
+        oilTemp: hot ? 80 : mission.oatGroundC,
+        thrustN: 0,
+        running: hot,
+        starting: false,
+        firePrecursor: false,
+        onFire: false,
+        extinguished: false,
+        failed: false,
+      },
+    ],
+
+    elecMainBusOk: hot,
+    elecSecondaryBusOk: hot,
+    genFaultActive: false,
+    hydPressurePsi: hot ? 3000 : 0,
+    hydFaultActive: false,
+    fuelLeftKg: 2400,
+    fuelRightKg: 2400,
+    fuelLeakLeftActive: false,
+    iceAccumulation: 0,
+    pitotIced: false,
+    pitotFrozenIas: 0,
+    inIcingZone: false,
+    inStormTurbulence: 0,
+
+    activeWaypointIdx: 0,
+    distToDestNm: Math.hypot(mission.arrival.x - startX, mission.arrival.z - startZ) / NM_TO_M,
+    bearingToDestDeg: dep.headingDeg,
+    locDevDots: 0,
+    gsDevDots: 0,
+    ilsInRange: false,
+    locCaptured: false,
+    gsCaptured: false,
+    fdPitchDeg: 8,
+    fdBankDeg: 0,
+
+    windX: 0,
+    windZ: 0,
+    windY: 0,
+    windSpeedKts: mission.windSpeedKts,
+    windDirDeg: mission.windDirDeg,
+
+    controls: {
+      masterWarnLit: false,
+      masterCautionLit: false,
+      apMaster: false,
+      hdgSelected: dep.headingDeg,
+      hdgHold: true,
+      altSelected: mission.cruiseAltFt,
+      altHold: true,
+      spdSelected: 220,
+      athrOn: false,
+      appArmed: false,
+      gearLeverDown: true,
+
+      throttleL: 0,
+      throttleR: 0,
+      flapDetent: hot ? 1 : 0,
+      speedbrakeMode: 'RET',
+      pitchTrimDeg: 0.6, // realistic takeoff trim (~10-12 deg climb)
+      eng1Master: hot,
+      eng2Master: hot,
+      parkingBrake: true,
+
+      mainPwrMode: hot ? 'ON' : 'OFF',
+      extLights: hot,
+      antiIce: false,
+      fuelXfeed: false,
+      stbyHyd: false,
+      fireHandle1Pulled: false,
+      fireHandle2Pulled: false,
+    },
+
+    phase: hot ? 'LINEUP' : 'PREFLIGHT',
+    flightTimeSec: 0,
+    eicasMessages: [],
+    failures,
+
+    atcMessage: hot
+      ? `地面塔台：RJ-200 跑道 ${dep.id} 已就位，松驻车刹车推油门起飞，离场航向 ${dep.headingDeg}°，爬升至 ${mission.cruiseAltFt} ft。`
+      : `地面放行：请切顶板(2)开 MAIN PWR，拨中央台(3)双发启动，放 15° 襟翼与外部灯，完成后滑入跑道 ${dep.id}。`,
+    atcPendingAck: false,
+    atcAckDeadlineSec: 0,
+    intercomMessage: '',
+    intercomTimerSec: 0,
+
+    maxG: 1.0,
+    minG: 1.0,
+    maxBankDeg: 0,
+    touchdownRecorded: false,
+    touchdownVsFpm: 0,
+    touchdownCenterlineM: 0,
+    touchdownZoneErrM: 0,
+    goAroundCount: 0,
+    hasTakenOff: false,
+    lastCalloutFt: 3000,
+    fdmEvents: [],
+    crashed: false,
+    crashReason: '',
+    completed: false,
+
+    pendingGpws: [],
+    apDisconnectAlarmTimer: 0,
+    masterWarningSilenced: false,
+    masterCautionSilenced: false,
+    lastWarningHash: '',
+    lastCautionHash: '',
+  };
+}
+
+function addFdmEvent(
+  s: AircraftState,
+  category: 'BONUS' | 'INFO' | 'PENALTY',
+  delta: number,
+  text: string
+): void {
+  // Avoid duplicating same penalty spam within 15s
+  const recent = s.fdmEvents.find((e) => e.text === text && s.flightTimeSec - e.timeSec < 15);
+  if (recent) return;
+  s.fdmEvents.push({ timeSec: s.flightTimeSec, category, delta, text });
+}
+
+function triggerIntercom(s: AircraftState, text: string): void {
+  if (s.intercomTimerSec > 1.5) return;
+  s.intercomMessage = text;
+  s.intercomTimerSec = 5.5;
+}
+
+/**
+ * Steps electrical, hydraulic, icing, ILS navigation, failure director, GPWS, ATC, and FDM compliance
+ */
+export function stepAircraftSystems(
+  s: AircraftState,
+  mission: MissionConfig,
+  dt: number
+): void {
+  if (s.crashed || s.completed) return;
+  s.flightTimeSec += dt;
+  const ctrl = s.controls;
+
+  if (s.apDisconnectAlarmTimer > 0) {
+    s.apDisconnectAlarmTimer = Math.max(0, s.apDisconnectAlarmTimer - dt);
+  }
+  if (s.intercomTimerSec > 0) {
+    s.intercomTimerSec = Math.max(0, s.intercomTimerSec - dt);
+  }
+
+  // 1. Electrical System
+  const anyEngRunning = s.engines[0].running || s.engines[1].running;
+  s.elecMainBusOk = ctrl.mainPwrMode !== 'OFF';
+  if (s.genFaultActive) {
+    // Only APU OVERRIDE restores secondary bus (ND & EICAS & AP) when GEN fault hits
+    s.elecSecondaryBusOk = ctrl.mainPwrMode === 'APU';
+  } else {
+    s.elecSecondaryBusOk = ctrl.mainPwrMode !== 'OFF';
+  }
+
+  // 2. Hydraulic System
+  const targetHyd =
+    s.hydFaultActive
+      ? ctrl.stbyHyd
+        ? 2600
+        : 650
+      : anyEngRunning || ctrl.stbyHyd
+        ? 3000
+        : ctrl.mainPwrMode !== 'OFF'
+          ? 1800
+          : 0;
+  s.hydPressurePsi += (targetHyd - s.hydPressurePsi) * Math.min(1, dt * 1.6);
+
+  // 3. Fuel Leak & Icing
+  if (s.fuelLeakLeftActive && s.fuelLeftKg > 20) {
+    s.fuelLeftKg = Math.max(20, s.fuelLeftKg - 16.5 * dt);
+  }
+
+  s.inIcingZone = !s.onGround && s.oatC <= 2 && s.altitudeFt > 2200 && mission.oatGroundC <= 7;
+  if ((s.inIcingZone || s.failures.some((f) => f.type === 'PITOT_ICE' && f.stage === 'ACTIVE')) && !ctrl.antiIce) {
+    s.iceAccumulation = Math.min(1, s.iceAccumulation + 0.032 * dt);
+    if (s.iceAccumulation > 0.28) s.pitotIced = true;
+  } else if (ctrl.antiIce || s.oatC > 4) {
+    s.iceAccumulation = Math.max(0, s.iceAccumulation - 0.08 * dt);
+    if (s.iceAccumulation < 0.15) s.pitotIced = false;
+  }
+
+  // 4. Navigation, Waypoints & ILS Glideslope/Localizer
+  const arr = mission.arrival;
+  const distToDestM = Math.hypot(arr.x - s.x, arr.z - s.z);
+  s.distToDestNm = distToDestM / NM_TO_M;
+  s.bearingToDestDeg = wrapDeg(THREE.MathUtils.radToDeg(Math.atan2(arr.x - s.x, -(arr.z - s.z))));
+
+  // Advance active waypoint
+  if (s.activeWaypointIdx < mission.waypoints.length - 1) {
+    const wp = mission.waypoints[s.activeWaypointIdx];
+    const dWp = Math.hypot(wp.x - s.x, wp.z - s.z);
+    if (dWp < 1400) {
+      s.activeWaypointIdx++;
+    }
+  }
+
+  // ILS Localizer & 3-degree Glideslope relative to arrival runway aiming point (300m past threshold)
+  const arrCoords = getRunwayCoords(s.x, s.z, arr);
+  const distBeforeAimM = 300 - arrCoords.alongM; // positive while approaching threshold
+  s.ilsInRange = arr.hasIls && distBeforeAimM > -200 && distBeforeAimM < 12 * NM_TO_M;
+
+  if (s.ilsInRange) {
+    // Full-scale localizer deflection = 3 degrees off centerline
+    const locAngleDeg = THREE.MathUtils.radToDeg(Math.atan2(-arrCoords.crossM, Math.max(300, distBeforeAimM)));
+    s.locDevDots = THREE.MathUtils.clamp((locAngleDeg / 3.0) * 2.5, -2.5, 2.5);
+
+    // 3.0 degree glideslope height at distBeforeAimM
+    const targetGsAltM = arr.elevationM + Math.max(0, distBeforeAimM) * Math.tan(THREE.MathUtils.degToRad(3.0)) + 15;
+    const altErrM = targetGsAltM - s.y;
+    const gsAngleErrDeg = THREE.MathUtils.radToDeg(Math.atan2(altErrM, Math.max(300, distBeforeAimM)));
+    s.gsDevDots = THREE.MathUtils.clamp((gsAngleErrDeg / 0.85) * 2.5, -2.5, 2.5);
+
+    if (ctrl.appArmed) {
+      // Sync runway heading when capturing
+      if (Math.abs(s.locDevDots) < 1.8) {
+        s.locCaptured = true;
+        ctrl.hdgSelected = arr.headingDeg;
+      }
+      if (s.locCaptured && Math.abs(s.gsDevDots) < 1.4) {
+        s.gsCaptured = true;
+      }
+    } else {
+      s.locCaptured = false;
+      s.gsCaptured = false;
+    }
+  } else {
+    s.locDevDots = 0;
+    s.gsDevDots = 0;
+    s.locCaptured = false;
+    s.gsCaptured = false;
+  }
+
+  // 5. Flight Phase State Machine & Go-Around Detection
+  const distFromDepNm = Math.hypot(s.x - mission.departure.x, s.z - mission.departure.z) / NM_TO_M;
+  const rwyCheck = isOnAnyRunway(s.x, s.z, mission);
+
+  if (s.phase === 'PREFLIGHT') {
+    if (s.engines[0].running && s.engines[1].running && ctrl.flapDetent >= 1) {
+      s.phase = 'LINEUP';
+      s.atcMessage = `塔台放行：RJ-200 准许进跑道 ${mission.departure.id} 起飞，确认开启外部灯(2)与松开驻车刹车(3)！`;
+    }
+  } else if (s.phase === 'LINEUP') {
+    if (s.groundSpeedKts > 25 && (ctrl.throttleL > 0.5 || ctrl.throttleR > 0.5)) {
+      s.phase = 'TAKEOFF';
+      if (!ctrl.extLights) {
+        addFdmEvent(s, 'PENALTY', -6, '起飞未开启外部着陆灯 (EXT LIGHTS)');
+      }
+      if (ctrl.flapDetent === 0) {
+        addFdmEvent(s, 'PENALTY', -10, '起飞构型错误：未放 15° 襟翼！');
+        s.pendingGpws.push('CONFIG');
+      }
+    }
+  } else if (s.phase === 'TAKEOFF') {
+    if (!s.onGround && s.aglFt > 120) {
+      s.phase = 'CLIMB';
+      s.atcMessage = `离场管制：雷达识别！请收起落架(G)与襟翼，爬升并保持 ${mission.cruiseAltFt} ft。`;
+      s.atcPendingAck = true;
+      s.atcAckDeadlineSec = s.flightTimeSec + 25;
+    }
+  } else if (s.phase === 'CLIMB') {
+    if (s.altitudeFt >= mission.cruiseAltFt - 450 || distFromDepNm > 4.2) {
+      s.phase = 'CRUISE';
+      s.atcMessage = `区域管制：保持 ${mission.cruiseAltFt} ft 巡航，沿 ND 航迹飞向 ${mission.arrival.name}（可开 AP 腾手盯仪表）。`;
+      s.atcPendingAck = true;
+      s.atcAckDeadlineSec = s.flightTimeSec + 25;
+    }
+  } else if (s.phase === 'CRUISE') {
+    if (s.distToDestNm < 8.5) {
+      s.phase = 'DESCENT';
+      s.atcMessage = `进近管制：请下高至 2,000 ft 并减速至 190 kts 以下，准备截获跑道 ${arr.id} ILS 盲降！`;
+      s.atcPendingAck = true;
+      s.atcAckDeadlineSec = s.flightTimeSec + 25;
+    }
+  } else if (s.phase === 'DESCENT' || s.phase === 'GO_AROUND') {
+    if (s.distToDestNm < 5.4 && arrCoords.alongM < 200) {
+      s.phase = 'APPROACH';
+      s.atcMessage = `塔台着陆许可：跑道 ${arr.id} 准许落地！地面风 ${mission.windDirDeg}°/${Math.round(s.windSpeedKts)} kt，确认放轮三绿灯与 30° 襟翼。`;
+      s.atcPendingAck = true;
+      s.atcAckDeadlineSec = s.flightTimeSec + 25;
+    }
+  } else if (s.phase === 'APPROACH') {
+    if (s.aglFt < 550 && arrCoords.alongM < 500) {
+      s.phase = 'LANDING';
+    }
+  } else if (s.phase === 'LANDING') {
+    // Detect Go-Around: climbing away with high throttle while passing or above runway!
+    if (
+      !s.onGround &&
+      !s.touchdownRecorded &&
+      (ctrl.throttleL > 0.85 || ctrl.throttleR > 0.85) &&
+      s.vsFpm > 650 &&
+      s.aglFt > 280
+    ) {
+      s.phase = 'GO_AROUND';
+      s.goAroundCount++;
+      addFdmEvent(s, 'BONUS', +8, '果断执行安全复飞 (Go-Around)，专业机长决策 +8');
+      s.atcMessage = `塔台：收到复飞！爬升至 2,500 ft 绕回五边重新建立盲降进近。`;
+      triggerIntercom(s, '乘务长：“各位乘客请系好安全带，机长正在复飞重新进近！”');
+    } else if (s.touchdownRecorded && s.onGround) {
+      s.phase = 'ROLLOUT';
+      if (Math.abs(s.touchdownVsFpm) < 160) {
+        triggerIntercom(s, '客舱响起掌声：“太丝滑了！机长这是黄油接地啊！”');
+      } else if (Math.abs(s.touchdownVsFpm) > 420) {
+        triggerIntercom(s, '乘务长扶着舱壁：“哎哟我的腰！餐车差点飞起来了机长！”');
+      }
+    }
+  } else if (s.phase === 'ROLLOUT') {
+    // Mission complete when stopped safely on or near arrival runway!
+    const destC = getRunwayCoords(s.x, s.z, arr);
+    if (s.groundSpeedKts < 8) {
+      s.phase = 'COMPLETED';
+      s.completed = true;
+      if (!rwyCheck.onRunway || destC.alongM > arr.lengthM + 40) {
+        addFdmEvent(s, 'PENALTY', -20, '飞机冲出跑道边界刹停！');
+      }
+    } else if (destC.alongM > arr.lengthM + 180) {
+      s.crashed = true;
+      s.crashReason = '冲出跑道尽头 (Runway Overrun)！落地后请及时拉起反推(REV)并踩刹车(B)。';
+    }
+  }
+
+  // ATC Readback deadline check
+  if (s.atcPendingAck && s.flightTimeSec > s.atcAckDeadlineSec) {
+    s.atcPendingAck = false;
+    addFdmEvent(s, 'PENALTY', -4, '未及时复诵塔台指令 (按 C 确认)');
+  }
+
+  // 6. Phase-Gated Failure Director with 15s Instrument Precursor
+  stepFailureDirector(s, mission, distFromDepNm, dt);
+
+  // 7. GPWS Callouts & Cabin Reactions
+  stepGpwsAndCompliance(s, dt);
+
+  // 8. Build EICAS Messages & Master Warning / Caution lights
+  rebuildEicas(s);
+}
+
+function stepFailureDirector(
+  s: AircraftState,
+  mission: MissionConfig,
+  distFromDepNm: number,
+  dt: number
+): void {
+  const ctrl = s.controls;
+
+  for (let i = 0; i < s.failures.length; i++) {
+    const fi = s.failures[i];
+    const def = mission.failures[i];
+
+    if (fi.stage === 'PENDING') {
+      const phaseMatch =
+        def.triggerPhase === s.phase ||
+        (def.triggerPhase === 'CRUISE' && (s.phase === 'CLIMB' || s.phase === 'CRUISE') && distFromDepNm >= def.triggerDistNm) ||
+        (def.triggerPhase === 'DESCENT' && (s.phase === 'DESCENT' || s.phase === 'APPROACH') && distFromDepNm >= def.triggerDistNm) ||
+        (def.triggerPhase === 'APPROACH' && (s.phase === 'APPROACH' || s.phase === 'LANDING') && distFromDepNm >= def.triggerDistNm);
+
+      if (phaseMatch && distFromDepNm >= def.triggerDistNm) {
+        fi.stage = 'PRECURSOR';
+        fi.timerSec = 0;
+        if (fi.type === 'ENG2_FIRE') s.engines[1].firePrecursor = true;
+      }
+    } else if (fi.stage === 'PRECURSOR') {
+      fi.timerSec += dt;
+      // Can preemptively prevent pitot ice if anti-ice is already ON!
+      if (fi.type === 'PITOT_ICE' && ctrl.antiIce) {
+        fi.stage = 'RESOLVED';
+        addFdmEvent(s, 'BONUS', +6, '提前开启全机防冰，完美规避空速管结冰！');
+        continue;
+      }
+      if (fi.timerSec >= fi.precursorSec) {
+        fi.stage = 'ACTIVE';
+        fi.timerSec = 0;
+        activateFailure(s, fi);
+      }
+    } else if (fi.stage === 'ACTIVE') {
+      fi.timerSec += dt;
+      // Resolution checks
+      if (fi.type === 'PITOT_ICE' && ctrl.antiIce && !s.pitotIced) {
+        fi.stage = 'RESOLVED';
+        addFdmEvent(s, 'BONUS', +6, '成功处置空速管结冰并恢复空速读数');
+      } else if (fi.type === 'GEN_LOSS' && ctrl.mainPwrMode === 'APU') {
+        s.genFaultActive = false;
+        fi.stage = 'RESOLVED';
+        addFdmEvent(s, 'BONUS', +6, '及时切换 APU OVERRIDE 恢复全舱供电');
+      } else if (fi.type === 'FUEL_LEAK_L' && ctrl.fuelXfeed) {
+        fi.stage = 'RESOLVED';
+        addFdmEvent(s, 'BONUS', +6, '及时开启燃油交输 (X-FEED) 平衡机翼配重');
+      } else if (fi.type === 'HYD_LOSS' && ctrl.stbyHyd) {
+        fi.stage = 'RESOLVED';
+        addFdmEvent(s, 'BONUS', +6, '成功接通 STBY HYD 恢复液压与起落架落锁');
+      } else if (fi.type === 'ENG2_FIRE') {
+        if (ctrl.fireHandle2Pulled) {
+          fi.stage = 'RESOLVED';
+          addFdmEvent(s, 'BONUS', +10, '教科书级拔柄灭火！进入单发安全飞行状态');
+          triggerIntercom(s, '乘务长：“右翼冒烟停了！乘客们已安静下来，机长加油！”');
+        } else if (fi.timerSec > 45) {
+          s.crashed = true;
+          s.crashReason = '2号发动机火警超时未灭火，机翼油箱起火解体！';
+        }
+      } else if (fi.type === 'WINDSHEAR' && fi.timerSec > 16) {
+        fi.stage = 'RESOLVED';
+      }
+    }
+  }
+}
+
+function activateFailure(s: AircraftState, fi: FailureInstance): void {
+  if (fi.type === 'PITOT_ICE') {
+    s.iceAccumulation = Math.max(s.iceAccumulation, 0.45);
+    s.pitotIced = true;
+    s.pitotFrozenIas = s.iasKts;
+    s.pendingGpws.push('CAUTION');
+  } else if (fi.type === 'ENG2_FIRE') {
+    s.engines[1].onFire = true;
+    s.engines[1].failed = true;
+    s.engines[1].running = false;
+    s.pendingGpws.push('FIRE');
+    triggerIntercom(s, '客舱骚动：“天哪！右侧发动机冒浓烟着火了！！”');
+  } else if (fi.type === 'GEN_LOSS') {
+    s.genFaultActive = true;
+    s.pendingGpws.push('CAUTION');
+  } else if (fi.type === 'FUEL_LEAK_L') {
+    s.fuelLeakLeftActive = true;
+    s.pendingGpws.push('CAUTION');
+  } else if (fi.type === 'HYD_LOSS') {
+    s.hydFaultActive = true;
+    s.gearJammed = true;
+    s.pendingGpws.push('CAUTION');
+  } else if (fi.type === 'WINDSHEAR') {
+    s.pendingGpws.push('WINDSHEAR');
+  }
+}
+
+function stepGpwsAndCompliance(s: AircraftState, dt: number): void {
+  const ctrl = s.controls;
+
+  // Radio altitude GPWS callouts on approach/landing
+  if (!s.onGround && (s.phase === 'APPROACH' || s.phase === 'LANDING') && s.vsFpm < -80) {
+    const thresholds = [500, 200, 100, 50, 40, 30, 20, 10];
+    for (const h of thresholds) {
+      if (s.lastCalloutFt > h && s.aglFt <= h) {
+        s.pendingGpws.push(`ALT_${h}`);
+        if (h === 20 && (ctrl.throttleL > 0.15 || ctrl.throttleR > 0.15)) {
+          s.pendingGpws.push('RETARD');
+        }
+      }
+    }
+    s.lastCalloutFt = s.aglFt;
+  } else if (s.aglFt > 600) {
+    s.lastCalloutFt = Math.max(s.lastCalloutFt, s.aglFt);
+  }
+
+  // Danger GPWS
+  if (!s.onGround && s.hasTakenOff) {
+    if (s.aglFt < 450 && s.gearPos < 0.85 && s.vsFpm < -250) {
+      if (Math.floor(s.flightTimeSec * 0.5) !== Math.floor((s.flightTimeSec - dt) * 0.5)) {
+        s.pendingGpws.push('TOO_LOW_GEAR');
+      }
+    } else if (s.aglFt < 700 && s.vsFpm < -1900) {
+      if (Math.floor(s.flightTimeSec * 0.5) !== Math.floor((s.flightTimeSec - dt) * 0.5)) {
+        s.pendingGpws.push('PULL_UP');
+      }
+    } else if (s.aglFt < 1200 && s.vsFpm < -1450) {
+      if (Math.floor(s.flightTimeSec * 0.4) !== Math.floor((s.flightTimeSec - dt) * 0.4)) {
+        s.pendingGpws.push('SINK_RATE');
+      }
+    }
+  }
+
+  // Compliance penalties
+  if (!s.onGround && s.altitudeFt < 9800 && s.iasKts > 262) {
+    addFdmEvent(s, 'PENALTY', -5, '10,000 ft 以下超速超过 250 kts 法规限制');
+  }
+  if (!s.onGround && s.gearPos > 0.5 && s.iasKts > 212) {
+    addFdmEvent(s, 'PENALTY', -6, '起落架超速 (> 200 kts)，请及时收轮 (G)');
+  }
+  if (s.flapJammed) {
+    addFdmEvent(s, 'PENALTY', -8, '超速放襟翼导致襟翼机构卡阻！');
+  }
+
+  // Cabin comfort reactions
+  if (!s.onGround && (s.gForce > 1.75 || s.gForce < 0.45)) {
+    triggerIntercom(s, '乘务长：“机长慢点拉杆！后舱咖啡全洒在天花板上了！”');
+    addFdmEvent(s, 'PENALTY', -4, '过载过大引起客舱乘客惊慌');
+  } else if (!s.onGround && Math.abs(THREE.MathUtils.radToDeg(s.bankRad)) > 38) {
+    triggerIntercom(s, '乘客尖叫：“翅膀都快竖起来了！这是客机不是战斗机啊！”');
+  }
+}
+
+function rebuildEicas(s: AircraftState): void {
+  const msgs: EicasMessage[] = [];
+  const ctrl = s.controls;
+
+  if (s.engines[0].onFire) msgs.push({ level: 'WARN', text: 'ENG 1 FIRE — PULL FIRE 1' });
+  if (s.engines[1].onFire) msgs.push({ level: 'WARN', text: 'ENG 2 FIRE — PULL FIRE 2' });
+  if (s.stalling || s.stallWarning) msgs.push({ level: 'WARN', text: 'STALL — PUSH NOSE / ADD PWR' });
+  if (s.overspeed) msgs.push({ level: 'WARN', text: 'OVERSPEED — REDUCE THRUST' });
+  if (s.failures.some((f) => f.type === 'WINDSHEAR' && f.stage === 'ACTIVE')) {
+    msgs.push({ level: 'WARN', text: 'WINDSHEAR — TOGA / GO AROUND' });
+  }
+  if (!s.onGround && s.aglFt < 500 && s.gearPos < 0.9 && s.vsFpm < -200) {
+    msgs.push({ level: 'WARN', text: 'TOO LOW GEAR — GEAR DOWN' });
+  }
+
+  if (s.engines[1].firePrecursor && !s.engines[1].onFire) {
+    msgs.push({ level: 'CAUT', text: 'ENG 2 OIL TEMP HIGH (先兆)' });
+  }
+  if (s.pitotIced) {
+    msgs.push({ level: 'CAUT', text: 'PITOT/ICE — ON ANTI-ICE(2)' });
+  } else if (s.inIcingZone && !ctrl.antiIce) {
+    msgs.push({ level: 'CAUT', text: 'ICING DETECTED — ANTI-ICE(2)' });
+  }
+  if (s.genFaultActive) {
+    msgs.push({ level: 'CAUT', text: 'GEN FAULT — SET APU PWR(2)' });
+  }
+  if (s.fuelLeakLeftActive && !ctrl.fuelXfeed) {
+    msgs.push({ level: 'CAUT', text: 'FUEL IMBAL — OPEN X-FEED(2)' });
+  }
+  if (s.hydFaultActive && !ctrl.stbyHyd) {
+    msgs.push({ level: 'CAUT', text: 'HYD LOW/GEAR JAM — STBY HYD(2)' });
+  }
+  if (s.flapJammed) {
+    msgs.push({ level: 'CAUT', text: 'FLAP JAM — HIGH VREF LAND' });
+  }
+  if (s.onGround && ctrl.parkingBrake) {
+    msgs.push({
+      level: ctrl.throttleL > 0.3 || ctrl.throttleR > 0.3 ? 'CAUT' : 'INFO',
+      text: ctrl.throttleL > 0.3 || ctrl.throttleR > 0.3 ? 'RELEASE PARK BRK (P)' : 'PARKING BRAKE SET (P)',
+    });
+  }
+  if (ctrl.antiIce) msgs.push({ level: 'INFO', text: 'ANTI-ICE ON' });
+  if (ctrl.fuelXfeed) msgs.push({ level: 'INFO', text: 'FUEL X-FEED OPEN' });
+  if (ctrl.stbyHyd) msgs.push({ level: 'INFO', text: 'STBY HYD ON' });
+
+  s.eicasMessages = msgs;
+
+  const warnHash = msgs
+    .filter((m) => m.level === 'WARN')
+    .map((m) => m.text)
+    .join('|');
+  const cautHash = msgs
+    .filter((m) => m.level === 'CAUT')
+    .map((m) => m.text)
+    .join('|');
+
+  if (warnHash !== s.lastWarningHash) {
+    s.lastWarningHash = warnHash;
+    s.masterWarningSilenced = false;
+  }
+  if (cautHash !== s.lastCautionHash) {
+    s.lastCautionHash = cautHash;
+    s.masterCautionSilenced = false;
+  }
+
+  ctrl.masterWarnLit = warnHash.length > 0 && !s.masterWarningSilenced;
+  ctrl.masterCautionLit = cautHash.length > 0 && !s.masterCautionSilenced;
+}
+
+export function buildFdmReport(s: AircraftState, mission: MissionConfig): FdmReport {
+  let score = 100;
+  const events = [...s.fdmEvents];
+
+  if (s.crashed) {
+    return {
+      missionId: mission.id,
+      crashed: true,
+      crashReason: s.crashReason,
+      totalScore: 0,
+      grade: 'F',
+      touchdownVsFpm: Math.round(s.touchdownVsFpm),
+      touchdownCenterlineM: Math.round(s.touchdownCenterlineM * 10) / 10,
+      touchdownZoneErrM: Math.round(s.touchdownZoneErrM),
+      maxG: Math.round(s.maxG * 100) / 100,
+      maxBankDeg: Math.round(s.maxBankDeg),
+      goAroundCount: s.goAroundCount,
+      failuresResolved: s.failures.filter((f) => f.stage === 'RESOLVED').length,
+      failuresTotal: s.failures.length,
+      flightTimeSec: Math.round(s.flightTimeSec),
+      events,
+    };
+  }
+
+  // Landing quality (40 pts budget via deductions/bonuses)
+  const absVs = Math.abs(s.touchdownVsFpm);
+  if (absVs <= 150) {
+    events.push({ timeSec: s.flightTimeSec, category: 'BONUS', delta: 5, text: `完美黄油接地 (${Math.round(s.touchdownVsFpm)} fpm) +5` });
+  } else if (absVs <= 300) {
+    events.push({ timeSec: s.flightTimeSec, category: 'INFO', delta: 0, text: `标准平稳接地 (${Math.round(s.touchdownVsFpm)} fpm)` });
+  } else if (absVs <= 500) {
+    events.push({ timeSec: s.flightTimeSec, category: 'PENALTY', delta: -12, text: `接地偏重 (${Math.round(s.touchdownVsFpm)} fpm) -12` });
+  } else {
+    events.push({ timeSec: s.flightTimeSec, category: 'PENALTY', delta: -24, text: `重着陆冲击 (${Math.round(s.touchdownVsFpm)} fpm) -24` });
+  }
+
+  const absCenter = Math.abs(s.touchdownCenterlineM);
+  if (absCenter > 8) {
+    events.push({ timeSec: s.flightTimeSec, category: 'PENALTY', delta: -10, text: `偏离跑道中线 ${absCenter.toFixed(1)}m -10` });
+  } else if (absCenter > 3.5) {
+    events.push({ timeSec: s.flightTimeSec, category: 'PENALTY', delta: -4, text: `略偏跑道中线 ${absCenter.toFixed(1)}m -4` });
+  }
+
+  const absZone = Math.abs(s.touchdownZoneErrM);
+  if (absZone > 450) {
+    events.push({ timeSec: s.flightTimeSec, category: 'PENALTY', delta: -10, text: `接地区偏差较大 (${Math.round(s.touchdownZoneErrM)}m) -10` });
+  }
+
+  for (const e of events) {
+    score += e.delta;
+  }
+  score = Math.max(0, Math.min(100, Math.round(score)));
+
+  let grade: FdmReport['grade'] = 'C';
+  if (score >= 92) grade = 'S';
+  else if (score >= 82) grade = 'A';
+  else if (score >= 70) grade = 'B';
+  else if (score >= 55) grade = 'C';
+  else grade = 'D';
+
+  return {
+    missionId: mission.id,
+    crashed: false,
+    crashReason: '',
+    totalScore: score,
+    grade,
+    touchdownVsFpm: Math.round(s.touchdownVsFpm),
+    touchdownCenterlineM: Math.round(s.touchdownCenterlineM * 10) / 10,
+    touchdownZoneErrM: Math.round(s.touchdownZoneErrM),
+    maxG: Math.round(s.maxG * 100) / 100,
+    maxBankDeg: Math.round(s.maxBankDeg),
+    goAroundCount: s.goAroundCount,
+    failuresResolved: s.failures.filter((f) => f.stage === 'RESOLVED').length,
+    failuresTotal: s.failures.length,
+    flightTimeSec: Math.round(s.flightTimeSec),
+    events,
+  };
+}

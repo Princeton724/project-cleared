@@ -1,0 +1,586 @@
+import * as THREE from 'three';
+import { AircraftState, FdmReport, FlightInput, FlightPhase, MissionConfig } from '../core/types';
+import { MISSIONS } from '../scenarios/missions';
+
+const PHASE_LABELS: Record<FlightPhase, string> = {
+  PREFLIGHT: '航前启动',
+  LINEUP: '起飞就位',
+  TAKEOFF: '起飞滑跑',
+  CLIMB: '离场爬升',
+  CRUISE: '航路巡航',
+  DESCENT: '减速下降',
+  APPROACH: 'ILS 进近',
+  LANDING: '五边拉平',
+  ROLLOUT: '接地刹停',
+  GO_AROUND: '复飞重进',
+  COMPLETED: '航程完成',
+  CRASHED: '事故终止',
+};
+
+export interface HudCallbacks {
+  onSelectMission: (mission: MissionConfig) => void;
+  onCameraPreset: (idx: number) => void;
+  onToggleYoke: () => void;
+  onAtcAck: () => void;
+  onToggleMute: () => void;
+  onRetry: () => void;
+  onNextMission: () => void;
+  onReturnMenu: () => void;
+}
+
+export class HudController {
+  private menuOverlay = document.getElementById('menu-overlay')!;
+  private missionGrid = document.getElementById('mission-grid')!;
+  private menuGamepadStatus = document.getElementById('menu-gamepad-status')!;
+
+  private topHud = document.getElementById('top-hud')!;
+  private bottomHud = document.getElementById('bottom-hud')!;
+  private guidanceCard = document.getElementById('guidance-card')!;
+  private guidancePhasePill = document.getElementById('guidance-phase-pill')!;
+  private guidanceDest = document.getElementById('guidance-dest')!;
+  private guidanceAlert = document.getElementById('guidance-alert')!;
+  private guidanceSteps = document.getElementById('guidance-steps')!;
+
+  private throttleGauge = document.getElementById('throttle-gauge')!;
+  private tgFill = document.getElementById('tg-fill')!;
+  private tgMarker = document.getElementById('tg-marker')!;
+  private tgVal = document.getElementById('tg-val')!;
+
+  private extHud = document.getElementById('ext-hud')!;
+  private extHorizonLine = document.getElementById('ext-horizon-line')!;
+  private extCallout = document.getElementById('ext-callout')!;
+
+  private atcBar = document.getElementById('atc-bar')!;
+  private atcText = document.getElementById('atc-text')!;
+  private btnAtcAck = document.getElementById('btn-atc-ack')!;
+  private intercomToast = document.getElementById('intercom-toast')!;
+  private intercomText = document.getElementById('intercom-text')!;
+  private inputBadge = document.getElementById('input-badge')!;
+  private btnToggleYoke = document.getElementById('btn-toggle-yoke')!;
+  private btnAudio = document.getElementById('btn-audio')!;
+  private camBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.cam-btn'));
+
+  private qrhPanel = document.getElementById('qrh-panel')!;
+  private qrhContent = document.getElementById('qrh-content')!;
+  private qrhTabBtns = [
+    document.getElementById('tab-checklist')!,
+    document.getElementById('tab-emergency')!,
+    document.getElementById('tab-controls')!,
+  ];
+  private activeQrhTab: 'checklist' | 'emergency' | 'controls' = 'checklist';
+
+  private debriefOverlay = document.getElementById('debrief-overlay')!;
+  private debriefTitle = document.getElementById('debrief-title')!;
+  private debriefSubtitle = document.getElementById('debrief-subtitle')!;
+  private debriefGrade = document.getElementById('debrief-grade')!;
+  private debriefMetrics = document.getElementById('debrief-metrics')!;
+  private debriefEvents = document.getElementById('debrief-events')!;
+  private btnNextMission = document.getElementById('btn-next-mission')!;
+
+  // Telemetry refs
+  private elIas = document.getElementById('hud-ias')!;
+  private elAlt = document.getElementById('hud-alt')!;
+  private elVs = document.getElementById('hud-vs')!;
+  private elHdg = document.getElementById('hud-hdg')!;
+  private elPitch = document.getElementById('hud-pitch')!;
+  private elN1 = document.getElementById('hud-n1')!;
+  private elFlap = document.getElementById('hud-flap')!;
+  private elTrim = document.getElementById('hud-trim')!;
+  private elGear = document.getElementById('hud-gear')!;
+  private elBrk = document.getElementById('hud-brk')!;
+
+  private lastQrhUpdate = 0;
+  private lastGuidanceUpdate = 0;
+
+  constructor(private callbacks: HudCallbacks) {
+    this.renderMissionCards();
+    this.bindUiEvents();
+  }
+
+  private renderMissionCards(): void {
+    this.missionGrid.innerHTML = '';
+    for (const m of MISSIONS) {
+      const card = document.createElement('div');
+      card.className = 'mission-item';
+      card.innerHTML = `
+        <div class="mission-top">
+          <span class="mission-lvl">${m.code}</span>
+          <span class="mission-diff">${m.difficulty}</span>
+        </div>
+        <h3>${m.title}</h3>
+        <div class="mission-meta">${m.subtitle}</div>
+        <p class="mission-desc">${m.description}</p>
+      `;
+      card.addEventListener('click', () => this.callbacks.onSelectMission(m));
+      this.missionGrid.appendChild(card);
+    }
+  }
+
+  private bindUiEvents(): void {
+    document.getElementById('btn-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
+    this.btnToggleYoke.addEventListener('click', () => this.callbacks.onToggleYoke());
+    this.btnAtcAck.addEventListener('click', () => this.callbacks.onAtcAck());
+    this.btnAudio.addEventListener('click', () => this.callbacks.onToggleMute());
+    document.getElementById('btn-qrh')!.addEventListener('click', () => this.toggleQrh());
+    document.getElementById('btn-close-qrh')!.addEventListener('click', () => this.toggleQrh(false));
+
+    this.camBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.cam ?? 0);
+        this.callbacks.onCameraPreset(idx);
+      });
+    });
+
+    this.qrhTabBtns[0].addEventListener('click', () => this.setQrhTab('checklist'));
+    this.qrhTabBtns[1].addEventListener('click', () => this.setQrhTab('emergency'));
+    this.qrhTabBtns[2].addEventListener('click', () => this.setQrhTab('controls'));
+
+    document.getElementById('btn-retry')!.addEventListener('click', () => this.callbacks.onRetry());
+    this.btnNextMission.addEventListener('click', () => this.callbacks.onNextMission());
+    document.getElementById('btn-debrief-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
+  }
+
+  public showMenu(): void {
+    this.menuOverlay.classList.remove('hidden');
+    this.debriefOverlay.classList.add('hidden');
+    this.topHud.classList.add('hidden');
+    this.bottomHud.classList.add('hidden');
+    this.guidanceCard.classList.add('hidden');
+    this.throttleGauge.classList.add('hidden');
+    this.extHud.classList.add('hidden');
+    this.qrhPanel.classList.add('hidden');
+    this.intercomToast.classList.add('hidden');
+  }
+
+  public showInFlight(): void {
+    this.menuOverlay.classList.add('hidden');
+    this.debriefOverlay.classList.add('hidden');
+    this.topHud.classList.remove('hidden');
+    this.bottomHud.classList.remove('hidden');
+    this.guidanceCard.classList.remove('hidden');
+    this.throttleGauge.classList.remove('hidden');
+    this.lastGuidanceUpdate = 0;
+  }
+
+  public setActiveCameraBtn(idx: number): void {
+    this.camBtns.forEach((b, i) => b.classList.toggle('active', i === idx));
+  }
+
+  public setYokeBtnState(hidden: boolean): void {
+    this.btnToggleYoke.textContent = hidden ? '驾驶盘:隐' : '驾驶盘';
+  }
+
+  public setAudioBtnState(muted: boolean): void {
+    this.btnAudio.textContent = muted ? '🔇' : '🔊';
+  }
+
+  public toggleQrh(force?: boolean): void {
+    const show = force !== undefined ? force : this.qrhPanel.classList.contains('hidden');
+    this.qrhPanel.classList.toggle('hidden', !show);
+    this.lastQrhUpdate = 0;
+  }
+
+  private setQrhTab(tab: 'checklist' | 'emergency' | 'controls'): void {
+    this.activeQrhTab = tab;
+    const keys: Array<'checklist' | 'emergency' | 'controls'> = ['checklist', 'emergency', 'controls'];
+    this.qrhTabBtns.forEach((b, i) => b.classList.toggle('active', keys[i] === tab));
+    this.lastQrhUpdate = 0;
+  }
+
+  public updateGamepadStatus(connected: boolean, name: string): void {
+    if (connected) {
+      this.menuGamepadStatus.textContent = `🎮 已连接飞控外设: ${name.slice(0, 48)}（左摇杆飞控 / LT-RT 舵 / LB-RB 配平 / 十字键切视角）`;
+    }
+  }
+
+  public updateInFlight(
+    s: AircraftState,
+    mission: MissionConfig,
+    input: FlightInput,
+    isExteriorView: boolean
+  ): void {
+    const ctrl = s.controls;
+
+    // 1. Bottom Telemetry Capsules
+    this.elIas.textContent = String(Math.round(s.displayedIasKts));
+    this.elAlt.textContent = String(Math.round(s.altitudeFt));
+    this.elVs.textContent = `${s.vsFpm >= 0 ? '+' : ''}${Math.round(s.vsFpm)}`;
+    const hdg = ((Math.round(THREE.MathUtils.radToDeg(s.headingRad)) % 360) + 360) % 360;
+    this.elHdg.textContent = String(hdg).padStart(3, '0');
+    const pitchDeg = THREE.MathUtils.radToDeg(s.pitchRad);
+    this.elPitch.textContent = `${pitchDeg >= 0 ? '+' : ''}${pitchDeg.toFixed(1)}`;
+    this.elN1.textContent = `${Math.round(s.engines[0].n1)}/${Math.round(s.engines[1].n1)}`;
+    this.elFlap.textContent = `${Math.round(s.flapDeg)}°`;
+    this.elTrim.textContent = `${ctrl.pitchTrimDeg >= 0 ? '+' : ''}${ctrl.pitchTrimDeg.toFixed(1)}°`;
+    this.elGear.textContent = s.gearJammed ? '卡阻!' : s.gearPos > 0.95 ? '下放' : s.gearPos < 0.05 ? '收起' : '收放中';
+    this.elBrk.textContent = ctrl.parkingBrake ? '驻车(P)' : input.brake > 0.1 ? '踩刹中' : '松开';
+    this.elBrk.style.color = ctrl.parkingBrake ? '#fbbf24' : '#86efac';
+
+    // 2. Left Vertical Throttle/Reverse Bar (avg throttle)
+    const avgThr = (ctrl.throttleL + ctrl.throttleR) * 0.5;
+    // Map -0.35..1.0 to 0%..100% height (0 is at 26%)
+    if (avgThr >= 0) {
+      const hPct = avgThr * 74;
+      this.tgFill.style.bottom = '26%';
+      this.tgFill.style.height = `${hPct}%`;
+      this.tgFill.style.background = avgThr > 0.88 ? 'linear-gradient(0deg, #0ea5e9, #22c55e, #f59e0b)' : 'linear-gradient(0deg, #0ea5e9, #22c55e)';
+      this.tgMarker.style.bottom = `${26 + hPct}%`;
+      this.tgVal.textContent = `${Math.round(avgThr * 100)}%`;
+      this.tgVal.style.color = '#e2e8f0';
+    } else {
+      const revPct = (Math.abs(avgThr) / 0.35) * 26;
+      this.tgFill.style.bottom = `${26 - revPct}%`;
+      this.tgFill.style.height = `${revPct}%`;
+      this.tgFill.style.background = '#f59e0b';
+      this.tgMarker.style.bottom = `${26 - revPct}%`;
+      this.tgVal.textContent = 'REV';
+      this.tgVal.style.color = '#fbbf24';
+    }
+
+    // 3. Exterior 3D View Minimal Horizon & Center Callout
+    this.extHud.classList.toggle('hidden', !isExteriorView);
+    if (isExteriorView) {
+      const bankDeg = THREE.MathUtils.radToDeg(s.bankRad);
+      const pitchPx = THREE.MathUtils.clamp(pitchDeg * 3.4, -70, 70);
+      this.extHorizonLine.style.transform = `translateY(${pitchPx}px) rotate(${-bankDeg}deg)`;
+
+      let calloutText = '';
+      let danger = false;
+      if (s.stalling || s.stallWarning) {
+        calloutText = '⚠️ 失速警告！推杆低头 (W) + 推满油门 (R)';
+        danger = true;
+      } else if (s.onGround && ctrl.parkingBrake && avgThr > 0.25) {
+        calloutText = '⚠️ 驻车刹车未松开！按 P 键松刹即可加速滑跑';
+      } else if (s.onGround && !s.hasTakenOff && s.iasKts >= 122) {
+        calloutText = '🛫 已达抬轮速度 VR！轻按 S 键柔和拉杆抬起机头';
+      } else if (!s.onGround && s.aglFt < 450 && s.gearPos < 0.85 && s.vsFpm < -200) {
+        calloutText = '🔴 未放起落架！立刻按 G 放下起落架';
+        danger = true;
+      } else if (!s.onGround && s.phase === 'LANDING' && s.aglFt < 60 && s.aglFt > 5) {
+        calloutText = '🛬 接地拉平！轻拉 S 抬头 4° + 收光油门 (F)';
+      }
+
+      this.extCallout.classList.toggle('hidden', !calloutText);
+      this.extCallout.classList.toggle('danger', danger);
+      if (calloutText) this.extCallout.textContent = calloutText;
+    }
+
+    // 4. Input badge & ATC & Intercom
+    if (input.inputSource === 'GAMEPAD') {
+      this.inputBadge.textContent = '🎮 手柄';
+    } else if (input.inputSource === 'VIRTUAL_YOKE') {
+      this.inputBadge.textContent = '🕹️ 虚拟杆';
+    } else {
+      this.inputBadge.textContent = '⌨️ 键鼠';
+    }
+
+    this.atcText.textContent = s.atcMessage;
+    this.btnAtcAck.classList.toggle('hidden', !s.atcPendingAck);
+    this.atcBar.classList.toggle('urgent', s.atcPendingAck);
+
+    if (s.intercomTimerSec > 0 && s.intercomMessage) {
+      this.intercomToast.classList.remove('hidden');
+      this.intercomText.textContent = s.intercomMessage;
+    } else {
+      this.intercomToast.classList.add('hidden');
+    }
+
+    // 5. Refresh Left Guidance Card (8 Hz for super crisp progress bars)
+    const now = performance.now();
+    if (now - this.lastGuidanceUpdate > 120) {
+      this.lastGuidanceUpdate = now;
+      this.renderGuidanceCard(s, mission);
+    }
+
+    // 6. Refresh QRH Kneeboard at 3 Hz when open
+    if (!this.qrhPanel.classList.contains('hidden') && now - this.lastQrhUpdate > 320) {
+      this.lastQrhUpdate = now;
+      this.renderQrh(s);
+    }
+  }
+
+  private renderGuidanceCard(s: AircraftState, mission: MissionConfig): void {
+    const ctrl = s.controls;
+    this.guidancePhasePill.textContent = PHASE_LABELS[s.phase];
+    this.guidanceDest.textContent = `距终点 ${s.distToDestNm.toFixed(1)} NM · 方位 ${String(Math.round(s.bearingToDestDeg)).padStart(3, '0')}°`;
+
+    // Active emergency quick action banner
+    let alertHtml = '';
+    let isCaution = false;
+    if (s.engines[1].onFire) {
+      alertHtml = '🔥 2号发火警！按 <b>2</b> 切顶板 → 点击拔出红柄 <b>FIRE 2</b> 灭火！';
+    } else if (s.engines[1].firePrecursor) {
+      alertHtml = '⚠️ 先兆：2号发滑油超温！做好按 2 拔 FIRE 2 准备';
+      isCaution = true;
+    } else if (s.genFaultActive) {
+      alertHtml = '⚡ 主发电跳脱！按 <b>2</b> 切顶板 → 点 <b>MAIN PWR → APU</b>';
+      isCaution = true;
+    } else if (s.pitotIced || (s.inIcingZone && !ctrl.antiIce)) {
+      alertHtml = '❄️ 结冰告警！按 <b>2</b> 切顶板 → 点击开启 <b>ANTI-ICE</b>';
+      isCaution = true;
+    } else if (s.fuelLeakLeftActive && !ctrl.fuelXfeed) {
+      alertHtml = '⛽ 左翼漏油！按 <b>2</b> 切顶板 → 点击开启 <b>FUEL X-FEED</b>';
+      isCaution = true;
+    } else if (s.hydFaultActive && !ctrl.stbyHyd) {
+      alertHtml = '🔧 液压失压卡轮！按 <b>2</b> 切顶板 → 点击开启 <b>STBY HYD</b>';
+      isCaution = true;
+    } else if (s.stalling || s.stallWarning) {
+      alertHtml = '⚠️ 失速告警！轻按 <b>W</b> 低头 + 推油门 <b>R</b> 增速！';
+    }
+
+    this.guidanceAlert.classList.toggle('hidden', !alertHtml);
+    this.guidanceAlert.classList.toggle('caution', isCaution);
+    this.guidanceAlert.innerHTML = alertHtml;
+
+    const makeStep = (title: string, status: string, state: 'done' | 'active' | 'todo', barPct?: number) => `
+      <div class="g-step ${state}">
+        <div class="g-step-top"><span>${state === 'done' ? '✔' : state === 'active' ? '▶' : '○'} ${title}</span><span>${status}</span></div>
+        ${barPct !== undefined ? `<div class="g-bar"><div class="g-bar-fill" style="width:${Math.max(0, Math.min(100, barPct))}%"></div></div>` : ''}
+      </div>
+    `;
+
+    const avgThrPct = Math.round(((ctrl.throttleL + ctrl.throttleR) * 0.5) * 100);
+    const steps: string[] = [];
+
+    if (s.phase === 'PREFLIGHT') {
+      const pwrOk = ctrl.mainPwrMode !== 'OFF';
+      const engOk = s.engines[0].running && s.engines[1].running;
+      const flapOk = ctrl.flapDetent >= 1;
+      steps.push(makeStep('按 2 开总电源 MAIN PWR', ctrl.mainPwrMode, pwrOk ? 'done' : 'active'));
+      steps.push(
+        makeStep(
+          '按 3 拨双发 ENG 1/2 启动',
+          engOk ? '双发就绪' : `N1 ${Math.round(s.engines[0].n1)}%`,
+          engOk ? 'done' : pwrOk ? 'active' : 'todo',
+          (s.engines[0].n1 / 22) * 100
+        )
+      );
+      steps.push(makeStep('放起飞襟翼 15° (按 ]) + 外部灯', `${[0, 15, 30][ctrl.flapDetent]}°`, flapOk ? 'done' : engOk ? 'active' : 'todo'));
+    } else if (s.phase === 'LINEUP' || s.phase === 'TAKEOFF') {
+      const brkOff = !ctrl.parkingBrake;
+      const thrReady = avgThrPct >= 85;
+      const vrReached = s.iasKts >= 125;
+      steps.push(makeStep('松开驻车刹车 (按 P 键)', brkOff ? '已松开' : '已锁死!', brkOff ? 'done' : 'active'));
+      steps.push(
+        makeStep(
+          '长按 R 推油门至 90%+',
+          `${Math.max(0, avgThrPct)}%`,
+          thrReady ? 'done' : brkOff ? 'active' : 'todo',
+          Math.max(0, avgThrPct)
+        )
+      );
+      steps.push(
+        makeStep(
+          '加速至 128 kt 轻按 S 抬头',
+          `${Math.round(s.iasKts)} / 128 kt`,
+          s.hasTakenOff ? 'done' : thrReady ? 'active' : 'todo',
+          (s.iasKts / 128) * 100
+        )
+      );
+      steps.push(makeStep('按 5 可切外部 3D 看起飞姿态', ctrl.extLights ? '灯 ON' : '未开灯(2)', ctrl.extLights ? 'done' : 'todo'));
+    } else if (s.phase === 'CLIMB') {
+      const gearUp = s.gearPos < 0.1;
+      const flapsUp = ctrl.flapDetent === 0;
+      steps.push(makeStep('收起起落架 (按 G 键)', gearUp ? '已收起' : '下放中', gearUp ? 'done' : 'active'));
+      steps.push(makeStep('超 160 kt 收光襟翼 (按 [)', `${Math.round(s.flapDeg)}°`, flapsUp ? 'done' : gearUp ? 'active' : 'todo'));
+      steps.push(
+        makeStep(
+          `爬升至巡航高度 ${mission.cruiseAltFt} ft`,
+          `${Math.round(s.altitudeFt)} ft`,
+          s.altitudeFt >= mission.cruiseAltFt - 400 ? 'done' : 'active',
+          (s.altitudeFt / mission.cruiseAltFt) * 100
+        )
+      );
+    } else if (s.phase === 'CRUISE') {
+      steps.push(makeStep(`保持约 ${mission.cruiseAltFt} ft / 230 kt`, `${Math.round(s.altitudeFt)} ft`, 'active'));
+      steps.push(makeStep('可按 1 点击 AP 自动驾驶稳飞', ctrl.apMaster ? 'AP ON' : '手飞中', ctrl.apMaster ? 'done' : 'todo'));
+      steps.push(makeStep(`飞向 ${mission.arrival.name}`, `剩 ${s.distToDestNm.toFixed(1)} NM`, 'todo'));
+    } else if (s.phase === 'DESCENT' || s.phase === 'GO_AROUND') {
+      const spdLow = s.iasKts < 200;
+      steps.push(makeStep('收油门(F)减速至 < 200 kt', `${Math.round(s.iasKts)} kt`, spdLow ? 'done' : 'active'));
+      steps.push(makeStep('下高至 2,000 ft 对准跑道 090°', `${Math.round(s.altitudeFt)} ft`, s.altitudeFt < 2400 ? 'done' : 'active'));
+      steps.push(makeStep('按 1 点击 APP 截获盲降下滑道', ctrl.appArmed ? '已预位' : '未预位', ctrl.appArmed ? 'done' : 'todo'));
+    } else if (s.phase === 'APPROACH' || s.phase === 'LANDING') {
+      const gearOk = s.gearPos > 0.95;
+      const flapOk = ctrl.flapDetent === 2;
+      steps.push(makeStep('放起落架确认三绿灯 (按 G)', gearOk ? '3 GREEN' : s.gearJammed ? '卡阻!' : '未放!', gearOk ? 'done' : 'active'));
+      steps.push(makeStep('放满着陆襟翼 30° (按 ])', `${Math.round(s.flapDeg)}°`, flapOk ? 'done' : gearOk ? 'active' : 'todo'));
+      steps.push(makeStep('五边控速 ~132 kt 对准跑道', `${Math.round(s.iasKts)} kt`, Math.abs(s.iasKts - 132) < 16 ? 'done' : 'active'));
+      steps.push(makeStep('50ft 轻拉 S 拉平 + 收油门(F)', `离地 ${Math.round(s.aglFt)} ft`, s.aglFt < 80 ? 'active' : 'todo'));
+    } else if (s.phase === 'ROLLOUT') {
+      const revOn = ctrl.throttleL < -0.05 || ctrl.throttleR < -0.05;
+      steps.push(makeStep('长按 F 拉起反推 REV 减速', revOn ? 'REV 展开' : '未开反推', revOn ? 'done' : 'active'));
+      steps.push(makeStep('按住 B 键踩刹车停稳', `${Math.round(s.groundSpeedKts)} kt`, s.groundSpeedKts < 15 ? 'done' : 'active'));
+    }
+
+    this.guidanceSteps.innerHTML = steps.join('');
+  }
+
+  private renderQrh(s: AircraftState): void {
+    const ctrl = s.controls;
+
+    if (this.activeQrhTab === 'checklist') {
+      const row = (label: string, done: boolean, right: string) =>
+        `<div class="chk-item ${done ? 'done' : 'todo'}"><span>${done ? '✔' : '○'} ${label}</span><span>${right}</span></div>`;
+
+      this.qrhContent.innerHTML = `
+        <div class="chk-group">
+          <h4>1. 航前 20 秒快启 (视角 2 & 3)</h4>
+          ${row('总电源 MAIN PWR (视角2)', ctrl.mainPwrMode !== 'OFF', ctrl.mainPwrMode)}
+          ${row('左/右发主电门 RUN (视角3)', ctrl.eng1Master && ctrl.eng2Master, s.engines[0].running && s.engines[1].running ? '双发就绪' : '待启动')}
+          ${row('起飞襟翼 15° (] 键或视角3)', ctrl.flapDetent >= 1, `${[0, 15, 30][ctrl.flapDetent]}°`)}
+          ${row('起降外部灯 EXT LTS (视角2)', ctrl.extLights, ctrl.extLights ? 'ON' : 'OFF')}
+          ${row('松开驻车刹车 (P 键或视角3)', !ctrl.parkingBrake, ctrl.parkingBrake ? 'SET' : 'OFF')}
+        </div>
+        <div class="chk-group">
+          <h4>2. 起飞与爬升</h4>
+          ${row('128 kt (VR) 柔和拉杆抬轮 (S)', s.hasTakenOff, '8°~12° 仰角')}
+          ${row('正爬升率收起落架 (G)', !ctrl.gearLeverDown && s.hasTakenOff, s.gearPos < 0.1 ? 'UP' : 'DOWN')}
+          ${row('160 kt 以上收光襟翼 ([)', ctrl.flapDetent === 0 && s.hasTakenOff, `${Math.round(s.flapDeg)}°`)}
+          ${row('巡航可接通 AP + A/THR (视角1)', ctrl.apMaster, ctrl.apMaster ? 'AP ON' : '手飞')}
+        </div>
+        <div class="chk-group">
+          <h4>3. 五边着陆前检查单</h4>
+          ${row('速度 < 200 kt 放起落架三绿灯', ctrl.gearLeverDown && s.gearPos > 0.95 && s.hasTakenOff, s.gearJammed ? '卡阻!' : '3 GREEN')}
+          ${row('放满着陆襟翼 30° (Vref 132 kt)', ctrl.flapDetent === 2 && s.hasTakenOff, `${Math.round(s.flapDeg)}°`)}
+          ${row('减速板预位 ARMED (视角3)', ctrl.speedbrakeMode === 'ARMED', ctrl.speedbrakeMode)}
+          ${row('接地后收油门拉入 REV 反推 + 刹车(B)', s.touchdownRecorded && ctrl.throttleL < -0.05, 'REV + B')}
+        </div>
+      `;
+    } else if (this.activeQrhTab === 'emergency') {
+      const cards: string[] = [];
+
+      if (s.engines[1].onFire || s.engines[1].firePrecursor) {
+        cards.push(`
+          <div class="qrh-alert-card">
+            <h5>🔥 2 号发动机过热 / 火警 (最高优先级)</h5>
+            <ol>
+              <li>切 <b>视角 2 (顶板)</b>，点击拔出红色发光 <b>FIRE 2 灭火拉柄</b>（自动断油灭火）。</li>
+              <li>左发油门推至 80%+ 维持空速，微踩左舵 (Q/LT) 抵消偏航，正常单发落地。</li>
+            </ol>
+          </div>
+        `);
+      }
+      if (s.pitotIced || (s.inIcingZone && !ctrl.antiIce)) {
+        cards.push(`
+          <div class="qrh-alert-card caution">
+            <h5>❄️ 空速管与机翼结冰</h5>
+            <ol>
+              <li>切 <b>视角 2 (顶板)</b>，开启 <b>ANTI-ICE 全机防冰</b>。</li>
+              <li>若 AP 跳脱，保持 3° 俯仰姿态与 65% N1 手飞约 15 秒等待融冰。</li>
+            </ol>
+          </div>
+        `);
+      }
+      if (s.genFaultActive) {
+        cards.push(`
+          <div class="qrh-alert-card caution">
+            <h5>⚡ 主发电机跳脱 (ND/EICAS 断电)</h5>
+            <ol>
+              <li>切 <b>视角 2 (顶板)</b>，将 <b>MAIN PWR</b> 点击切换至 <b>APU</b> 档瞬间恢复全屏供电。</li>
+            </ol>
+          </div>
+        `);
+      }
+      if (s.fuelLeakLeftActive && !ctrl.fuelXfeed) {
+        cards.push(`
+          <div class="qrh-alert-card caution">
+            <h5>⛽ 左翼燃油泄漏 / 横滚偏重</h5>
+            <ol>
+              <li>切 <b>视角 2 (顶板)</b>，点击打开 <b>FUEL X-FEED 燃油交输阀</b>平衡油量。</li>
+            </ol>
+          </div>
+        `);
+      }
+      if (s.hydFaultActive && !ctrl.stbyHyd) {
+        cards.push(`
+          <div class="qrh-alert-card caution">
+            <h5>🔧 主液压失压 / 起落架卡阻红灯</h5>
+            <ol>
+              <li>切 <b>视角 2 (顶板)</b>，点击开启 <b>STBY HYD 备用液压电泵</b>恢复操纵并解锁放轮。</li>
+            </ol>
+          </div>
+        `);
+      }
+
+      if (cards.length === 0) {
+        cards.push(`
+          <div class="chk-group">
+            <h4>✅ 当前无未处置特情</h4>
+            <p style="color:#94a3b8;margin:4px 0;">以下为 RJ-200 19 键速查应急准则：</p>
+            <p><b>火警</b>：顶板(2)一把拔出对应 <b>FIRE 1/2</b> 拉柄即可关车灭火。</p>
+            <p><b>结冰</b>：顶板(2)开 <b>ANTI-ICE</b>。</p>
+            <p><b>黑屏</b>：顶板(2) <b>MAIN PWR → APU</b>。</p>
+            <p><b>漏油</b>：顶板(2)开 <b>FUEL X-FEED</b>。</p>
+            <p><b>卡轮</b>：顶板(2)开 <b>STBY HYD</b>。</p>
+            <p><b>五边风切变/进近不稳</b>：油门推满 100% 拉起 <b>复飞 (Go-Around)</b> 可获安全加分！</p>
+          </div>
+        `);
+      }
+      this.qrhContent.innerHTML = cards.join('');
+    } else {
+      this.qrhContent.innerHTML = `
+        <div class="chk-group">
+          <h4>🎥 5 大视角切换</h4>
+          <p><b>1</b> 主仪表 | <b>2</b> 顶板 6 大开关 | <b>3</b> 油门台 | <b>4</b> 窗外目视 | <b>5</b> 外部 3D 第三视角<br/>
+          在 <b>5 外部 3D 视角</b>下：右键拖动 360° 环绕观察飞机，滚轮拉近拉远，按 <b>V</b> 重置视角。</p>
+        </div>
+        <div class="chk-group">
+          <h4>🎮 手柄 / USB 飞行摇杆 (推荐最佳体验)</h4>
+          <p><b>左摇杆</b>：连续比例俯仰 / 横滚<br/>
+          <b>LT / RT</b>：方向舵与地面转向（同踩=最大刹车）<br/>
+          <b>LB / RB</b>：俯仰配平轮微调 | <b>Y / A</b>：增减油门（落地长按 A 进反推）<br/>
+          <b>X / B</b>：收 / 放三档襟翼 | <b>十字键</b>：瞬切驾驶舱视角 | <b>R3</b>：准星点舱</p>
+        </div>
+        <div class="chk-group">
+          <h4>🖱️ 键鼠操作</h4>
+          <p><b>Space 空格</b>：切换「鼠标虚拟操纵盘」↔「鼠标点舱」<br/>
+          <b>P</b>：驻车刹车 | <b>R/F</b>：油门/反推 | <b>S/W</b>：抬头/低头 | <b>A/D</b>：滚转<br/>
+          <b>Q/E</b>：方向舵 | <b>Z/X</b>：配平 | <b>B</b>：脚刹 | <b>G</b>：起落架 | <b>[/]</b>：襟翼</p>
+        </div>
+      `;
+    }
+  }
+
+  public showDebrief(report: FdmReport, mission: MissionConfig): void {
+    this.debriefOverlay.classList.remove('hidden');
+    this.qrhPanel.classList.add('hidden');
+    this.intercomToast.classList.add('hidden');
+    this.extHud.classList.add('hidden');
+
+    this.debriefTitle.textContent = report.crashed ? '航班事故调查报告' : `${mission.title} — 圆满停稳`;
+    this.debriefSubtitle.textContent = report.crashed
+      ? `事故原因：${report.crashReason}`
+      : `总飞行时长 ${Math.floor(report.flightTimeSec / 60)}分${report.flightTimeSec % 60}秒 · 综合得分 ${report.totalScore} / 100`;
+
+    this.debriefGrade.textContent = report.grade;
+    this.debriefGrade.className = 'grade-stamp';
+    if (report.grade === 'F' || report.grade === 'D') this.debriefGrade.classList.add('fail');
+    else if (report.grade === 'C' || report.grade === 'B') this.debriefGrade.classList.add('warn');
+
+    this.debriefMetrics.innerHTML = `
+      <div class="metric-box"><div class="m-label">接地垂直速度 (Touchdown)</div><div class="m-val">${report.touchdownVsFpm} fpm</div></div>
+      <div class="metric-box"><div class="m-label">跑道中线偏差</div><div class="m-val">${Math.abs(report.touchdownCenterlineM).toFixed(1)} m</div></div>
+      <div class="metric-box"><div class="m-label">接地区纵向误差</div><div class="m-val">${report.touchdownZoneErrM >= 0 ? '+' : ''}${report.touchdownZoneErrM} m</div></div>
+      <div class="metric-box"><div class="m-label">最大过载 / 最大坡度</div><div class="m-val">${report.maxG.toFixed(2)}G / ${report.maxBankDeg}°</div></div>
+      <div class="metric-box"><div class="m-label">特情排障完成</div><div class="m-val">${report.failuresResolved} / ${report.failuresTotal}</div></div>
+      <div class="metric-box"><div class="m-label">专业复飞次数</div><div class="m-val">${report.goAroundCount} 次</div></div>
+    `;
+
+    if (report.events.length === 0) {
+      this.debriefEvents.innerHTML = '<div style="color:#86efac;">全程无任何违规扣分，飞行品质无可挑剔！</div>';
+    } else {
+      this.debriefEvents.innerHTML = report.events
+        .map((e) => {
+          const col = e.category === 'BONUS' ? '#86efac' : e.category === 'PENALTY' ? '#fca5a5' : '#cbd5e1';
+          const mm = String(Math.floor(e.timeSec / 60)).padStart(2, '0');
+          const ss = String(Math.floor(e.timeSec % 60)).padStart(2, '0');
+          return `<div style="color:${col}">[${mm}:${ss}] ${e.text}</div>`;
+        })
+        .join('');
+    }
+
+    const hasNext = mission.id < MISSIONS.length;
+    this.btnNextMission.classList.toggle('hidden', !hasNext || report.crashed);
+  }
+}

@@ -1,0 +1,674 @@
+import * as THREE from 'three';
+import { AircraftState, FlightInput, MissionConfig } from '../core/types';
+import { FT_TO_M, KTS_TO_MS, M_TO_FT, MS_TO_KTS } from '../scenarios/missions';
+
+// RJ-200 Reference Aerodynamic Constants
+const MASS_KG = 24000; // ~24 tons regional twin-jet
+const WING_AREA_M2 = 58.0;
+const WING_SPAN_M = 23.2;
+const CHORD_M = 2.6;
+const MAX_THRUST_PER_ENG_N = 43000; // ~43 kN per engine (86 kN total, T/W ~0.36 realistic regional jet)
+const GRAVITY = 9.80665;
+const FLAP_DEGS = [0, 15, 30] as const;
+
+const _q = new THREE.Quaternion();
+const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _fwd = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _up = new THREE.Vector3();
+const _vWorld = new THREE.Vector3();
+const _vAir = new THREE.Vector3();
+const _force = new THREE.Vector3();
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function wrapDeg(deg: number): number {
+  let d = deg % 360;
+  if (d < 0) d += 360;
+  return d;
+}
+
+function shortestAngleDeg(fromDeg: number, toDeg: number): number {
+  let diff = ((toDeg - fromDeg + 540) % 360) - 180;
+  if (diff < -180) diff += 360;
+  return diff;
+}
+
+function airDensity(altM: number): number {
+  return 1.225 * Math.pow(Math.max(0.2, 1 - 0.0000225577 * Math.max(0, altM)), 4.256);
+}
+
+/**
+ * Computes lateral/longitudinal offset relative to a runway.
+ * alongM: distance past threshold along runway heading
+ * crossM: positive to the RIGHT of runway centerline
+ */
+export function getRunwayCoords(
+  x: number,
+  z: number,
+  rwy: { x: number; z: number; headingDeg: number }
+): { alongM: number; crossM: number } {
+  const hRad = THREE.MathUtils.degToRad(rwy.headingDeg);
+  const fx = Math.sin(hRad);
+  const fz = -Math.cos(hRad);
+  const rx = Math.cos(hRad);
+  const rz = Math.sin(hRad);
+  const dx = x - rwy.x;
+  const dz = z - rwy.z;
+  return {
+    alongM: dx * fx + dz * fz,
+    crossM: dx * rx + dz * rz,
+  };
+}
+
+export function isOnAnyRunway(
+  x: number,
+  z: number,
+  mission: MissionConfig
+): { onRunway: boolean; rwy: MissionConfig['departure'] | null; alongM: number; crossM: number } {
+  for (const rwy of [mission.departure, mission.arrival]) {
+    const { alongM, crossM } = getRunwayCoords(x, z, rwy);
+    if (alongM >= -120 && alongM <= rwy.lengthM + 100 && Math.abs(crossM) <= rwy.widthM * 0.6) {
+      return { onRunway: true, rwy, alongM, crossM };
+    }
+  }
+  const dest = getRunwayCoords(x, z, mission.arrival);
+  return { onRunway: false, rwy: null, alongM: dest.alongM, crossM: dest.crossM };
+}
+
+/**
+ * 120 Hz fixed-timestep flight dynamics solver
+ */
+export function stepFlightPhysics(
+  s: AircraftState,
+  input: FlightInput,
+  mission: MissionConfig,
+  dt: number
+): void {
+  if (s.crashed || s.completed) return;
+
+  const ctrl = s.controls;
+
+  // 1. Update Wind & Turbulence field
+  const gustWave =
+    Math.sin(s.flightTimeSec * 0.7) * 0.6 + Math.sin(s.flightTimeSec * 1.9 + 1.2) * 0.4;
+  const windShearActive = s.failures.some((f) => f.type === 'WINDSHEAR' && f.stage === 'ACTIVE');
+  const effWindKts = Math.max(
+    0,
+    mission.windSpeedKts + mission.windGustKts * gustWave + (windShearActive ? 14 : 0)
+  );
+  // Wind direction is FROM which wind blows; air moves toward windDir + 180
+  const windToRad = THREE.MathUtils.degToRad(mission.windDirDeg + 180);
+  const windMs = effWindKts * KTS_TO_MS;
+  s.windSpeedKts = effWindKts;
+  s.windDirDeg = mission.windDirDeg;
+  s.windX = Math.sin(windToRad) * windMs;
+  s.windZ = -Math.cos(windToRad) * windMs;
+  s.windY = windShearActive ? -5.8 - 2.2 * Math.sin(s.flightTimeSec * 2.5) : 0;
+
+  // Storm cell turbulence check
+  let stormTurb = 0;
+  for (const cell of mission.storms) {
+    const d = Math.hypot(s.x - cell.x, s.z - cell.z);
+    if (d < cell.radiusM) {
+      const factor = (1 - d / cell.radiusM) * cell.intensity;
+      stormTurb = Math.max(stormTurb, factor);
+    }
+  }
+  s.inStormTurbulence = stormTurb;
+  if (stormTurb > 0.05) {
+    s.windY += Math.sin(s.flightTimeSec * 6.5) * stormTurb * 6.0;
+  }
+
+  // 2. Actuator motion: Flaps, Gear, Speedbrake, Trim
+  const targetFlapDeg = FLAP_DEGS[ctrl.flapDetent];
+  if (!s.flapJammed && s.hydPressurePsi > 1200) {
+    const flapRate = 6.0; // deg/s
+    const diff = targetFlapDeg - s.flapDeg;
+    s.flapDeg += clamp(diff, -flapRate * dt, flapRate * dt);
+  }
+  // Overspeed flap jam check (Vfe: 15° -> 205 kts, 30° -> 165 kts)
+  if (!s.flapJammed && !s.onGround) {
+    if (s.flapDeg > 20 && s.iasKts > 175) {
+      s.flapJammed = true;
+    } else if (s.flapDeg > 5 && s.iasKts > 218) {
+      s.flapJammed = true;
+    }
+  }
+
+  const targetGear = ctrl.gearLeverDown ? 1 : 0;
+  const gearCanMove = (!s.gearJammed && s.hydPressurePsi > 1400) || (ctrl.stbyHyd && ctrl.gearLeverDown);
+  if (gearCanMove) {
+    if (ctrl.stbyHyd && s.gearJammed) {
+      s.gearJammed = false; // STBY HYD clears hydraulic gear jam!
+    }
+    const gearRate = 0.28; // ~3.5s full transit
+    const diff = targetGear - s.gearPos;
+    s.gearPos += clamp(diff, -gearRate * dt, gearRate * dt);
+  }
+
+  let targetSb = 0;
+  if (ctrl.speedbrakeMode === 'FULL') targetSb = 1;
+  else if (ctrl.speedbrakeMode === 'ARMED' && s.onGround && ctrl.throttleL < 0.15) targetSb = 1;
+  s.speedbrakePos += clamp(targetSb - s.speedbrakePos, -2.5 * dt, 2.5 * dt);
+
+  // Manual trim adjustment from input
+  if (Math.abs(input.trimDelta) > 0.01 && !ctrl.apMaster) {
+    ctrl.pitchTrimDeg = clamp(ctrl.pitchTrimDeg + input.trimDelta * 3.8 * dt, -8, 12);
+  }
+
+  // Throttle adjustment from continuous keyboard/gamepad input
+  if (Math.abs(input.throttleDelta) > 0.01) {
+    const minThr = s.onGround ? -0.35 : 0.0;
+    const step = input.throttleDelta * 0.55 * dt;
+    if (!s.engines[0].failed && !ctrl.fireHandle1Pulled) {
+      ctrl.throttleL = clamp(ctrl.throttleL + step, minThr, 1.0);
+    }
+    if (!s.engines[1].failed && !ctrl.fireHandle2Pulled) {
+      ctrl.throttleR = clamp(ctrl.throttleR + step, minThr, 1.0);
+    }
+  }
+  // Prevent airborne reverse thrust
+  if (!s.onGround) {
+    if (ctrl.throttleL < 0) ctrl.throttleL = 0;
+    if (ctrl.throttleR < 0) ctrl.throttleR = 0;
+  }
+
+  // 3. Engine N1/N2/Thrust spool-up lag (tau = 1.8s)
+  const rho = airDensity(s.y);
+  const densityRatio = rho / 1.225;
+  const antiIcePenalty = ctrl.antiIce ? 0.96 : 1.0;
+
+  for (let i = 0; i < 2; i++) {
+    const eng = s.engines[i];
+    const master = i === 0 ? ctrl.eng1Master : ctrl.eng2Master;
+    const firePulled = i === 0 ? ctrl.fireHandle1Pulled : ctrl.fireHandle2Pulled;
+    const thrCmd = i === 0 ? ctrl.throttleL : ctrl.throttleR;
+    const fuelAvailable = i === 0
+      ? s.fuelLeftKg > 5 || (ctrl.fuelXfeed && s.fuelRightKg > 5)
+      : s.fuelRightKg > 5 || (ctrl.fuelXfeed && s.fuelLeftKg > 5);
+
+    if (firePulled) {
+      eng.onFire = false;
+      eng.firePrecursor = false;
+      eng.extinguished = true;
+      eng.failed = true;
+      eng.running = false;
+      eng.starting = false;
+      if (i === 0) ctrl.throttleL = 0;
+      else ctrl.throttleR = 0;
+    }
+
+    const canRun = master && !eng.failed && !firePulled && fuelAvailable && ctrl.mainPwrMode !== 'OFF';
+    let targetN1 = 0;
+    let targetN2 = 0;
+    if (canRun) {
+      if (!eng.running) {
+        eng.starting = true;
+        targetN2 = 62;
+        targetN1 = 22;
+        if (eng.n1 > 19.5) {
+          eng.running = true;
+          eng.starting = false;
+        }
+      } else {
+        const absThr = thrCmd >= 0 ? thrCmd : Math.abs(thrCmd) * 1.9; // reverse spools up to ~80% N1
+        targetN1 = (22 + absThr * 78) * antiIcePenalty;
+        targetN2 = 62 + absThr * 36;
+      }
+    } else {
+      eng.running = false;
+      eng.starting = false;
+      targetN1 = 0;
+      targetN2 = 0;
+    }
+
+    // Authentic turbofan spool lag (slower at low RPM, faster at high RPM)
+    const tau = eng.starting ? 4.2 : targetN1 > eng.n1 ? 1.85 : 1.45;
+    eng.n1 += ((targetN1 - eng.n1) / tau) * dt;
+    eng.n2 += ((targetN2 - eng.n2) / (tau * 0.9)) * dt;
+
+    // EGT & Oil Temp
+    const targetEgt = eng.onFire
+      ? 980
+      : eng.firePrecursor
+        ? 790
+        : eng.running || eng.starting
+          ? 360 + eng.n1 * 3.8
+          : Math.max(s.oatC, 20);
+    eng.egt += (targetEgt - eng.egt) * Math.min(1, dt * 0.8);
+
+    const targetOil = eng.onFire
+      ? 165
+      : eng.firePrecursor
+        ? 138
+        : eng.running
+          ? 72 + eng.n1 * 0.35
+          : Math.max(s.oatC, 20);
+    eng.oilTemp += (targetOil - eng.oilTemp) * Math.min(1, dt * 0.6);
+
+    // Thrust output
+    if (eng.running) {
+      const n1Frac = clamp((eng.n1 - 20) / 80, 0, 1.05);
+      const thrustCurve = Math.pow(n1Frac, 1.55);
+      if (thrCmd < -0.02 && s.onGround) {
+        // Reverse thrust ~45% of max forward thrust
+        eng.thrustN = -MAX_THRUST_PER_ENG_N * 0.45 * clamp(Math.abs(thrCmd) / 0.35, 0, 1) * densityRatio;
+      } else {
+        // Idle residual thrust + full curve
+        eng.thrustN = MAX_THRUST_PER_ENG_N * (0.04 + 0.96 * thrustCurve) * Math.pow(densityRatio, 0.7);
+      }
+    } else {
+      eng.thrustN = 0;
+    }
+
+    // Fuel burn
+    if (eng.running) {
+      const burnKgSec = 0.14 + (eng.n1 / 100) * 0.42;
+      if (ctrl.fuelXfeed) {
+        if (s.fuelLeftKg > s.fuelRightKg) s.fuelLeftKg = Math.max(0, s.fuelLeftKg - burnKgSec * dt);
+        else s.fuelRightKg = Math.max(0, s.fuelRightKg - burnKgSec * dt);
+      } else if (i === 0) {
+        s.fuelLeftKg = Math.max(0, s.fuelLeftKg - burnKgSec * dt);
+      } else {
+        s.fuelRightKg = Math.max(0, s.fuelRightKg - burnKgSec * dt);
+      }
+    }
+  }
+
+  // Crossfeed balances tanks slowly
+  if (ctrl.fuelXfeed) {
+    const diff = s.fuelLeftKg - s.fuelRightKg;
+    const transfer = clamp(diff * 0.12, -8, 8) * dt;
+    s.fuelLeftKg -= transfer;
+    s.fuelRightKg += transfer;
+  }
+
+  // 4. Orientation basis vectors
+  _euler.set(s.pitchRad, -s.headingRad, -s.bankRad, 'YXZ');
+  _q.setFromEuler(_euler);
+  _fwd.set(0, 0, -1).applyQuaternion(_q);
+  _right.set(1, 0, 0).applyQuaternion(_q);
+  _up.set(0, 1, 0).applyQuaternion(_q);
+
+  // Relative air velocity
+  _vWorld.set(s.vx, s.vy, s.vz);
+  _vAir.set(s.vx - s.windX, s.vy - s.windY, s.vz - s.windZ);
+
+  const vForward = _vAir.dot(_fwd);
+  const vRight = _vAir.dot(_right);
+  const vUp = _vAir.dot(_up);
+  const tasMs = _vAir.length();
+  const iasMs = tasMs * Math.sqrt(densityRatio);
+
+  s.tasKts = tasMs * MS_TO_KTS;
+  s.iasKts = iasMs * MS_TO_KTS;
+  s.groundSpeedKts = Math.hypot(s.vx, s.vz) * MS_TO_KTS;
+  s.altitudeFt = s.y * M_TO_FT;
+  s.aglFt = Math.max(0, (s.y - 2.2) * M_TO_FT);
+  s.vsFpm = s.vy * M_TO_FT * 60;
+  s.oatC = mission.oatGroundC - (s.altitudeFt / 1000) * 2.0;
+
+  // Displayed IAS (affected by pitot icing)
+  if (s.pitotIced) {
+    // Frozen or erratic with altitude change
+    s.displayedIasKts = s.pitotFrozenIas + Math.sin(s.flightTimeSec * 1.4) * 3.5;
+  } else {
+    s.displayedIasKts = s.iasKts;
+    s.pitotFrozenIas = s.iasKts;
+  }
+
+  // Angle of Attack & Sideslip
+  const aoaRad = tasMs > 5 ? Math.atan2(-vUp, Math.max(1, vForward)) : 0;
+  const slipRad = tasMs > 5 ? Math.atan2(vRight, Math.max(1, vForward)) : 0;
+  s.aoaDeg = THREE.MathUtils.radToDeg(aoaRad);
+  s.slipDeg = THREE.MathUtils.radToDeg(slipRad);
+
+  // 5. Autopilot & Flight Director Controller (PID)
+  updateAutopilotAndControls(s, input, mission, dt);
+
+  // 6. Aerodynamic Forces (Lift, Drag, Sideforce, Ground Effect, Stall)
+  const qDyn = 0.5 * rho * tasMs * tasMs;
+  const flapFrac = s.flapDeg / 30;
+  const stallAoaDeg = (15.5 + flapFrac * 2.8) - s.iceAccumulation * 5.0;
+
+  s.stallWarning = !s.onGround && s.iasKts > 40 && s.aoaDeg > stallAoaDeg - 2.4;
+  s.stalling = !s.onGround && s.iasKts > 40 && s.aoaDeg > stallAoaDeg;
+  s.overspeed = s.iasKts > 280;
+
+  // CL curve with smooth stall drop
+  const cl0 = 0.24 + flapFrac * 0.68;
+  const clAlpha = 5.15; // per rad
+  let cl = cl0 + clAlpha * aoaRad;
+  if (s.aoaDeg > stallAoaDeg) {
+    const over = (s.aoaDeg - stallAoaDeg) / 8.0;
+    cl *= clamp(1 - over * 0.58, 0.35, 1.0);
+  }
+  cl *= 1 - s.iceAccumulation * 0.24;
+  cl = clamp(cl, -0.9, 2.35);
+
+  // Ground Effect (below 1x wingspan AGL)
+  const aglM = Math.max(0, s.y - 2.2);
+  const geFactor = aglM < WING_SPAN_M ? Math.pow(1 - aglM / WING_SPAN_M, 1.6) : 0;
+  s.inGroundEffect = !s.onGround && geFactor > 0.08;
+  cl *= 1 + geFactor * 0.14;
+
+  // Drag curve
+  const cd0 = 0.022 + flapFrac * 0.048 + s.gearPos * 0.026 + s.speedbrakePos * 0.055 + s.iceAccumulation * 0.022;
+  const inducedK = (1 / (Math.PI * 8.2 * 0.82)) * (1 - geFactor * 0.35);
+  const cd = cd0 + inducedK * cl * cl + (s.stalling ? 0.09 : 0);
+
+  const liftN = qDyn * WING_AREA_M2 * cl;
+  const dragN = qDyn * WING_AREA_M2 * cd;
+  const sideForceN = -qDyn * WING_AREA_M2 * 0.85 * slipRad;
+
+  // Sum aerodynamic + thrust + gravity forces in world frame
+  _force.set(0, -MASS_KG * GRAVITY, 0);
+
+  if (tasMs > 0.5) {
+    const vAirDir = _vAir.clone().divideScalar(tasMs);
+    // Drag opposes relative airflow
+    _force.addScaledVector(vAirDir, -dragN);
+    // Lift strictly perpendicular to airflow in aircraft symmetry plane (no spurious AoA drag spike)
+    const liftDir = _up.clone().addScaledVector(vAirDir, -_up.dot(vAirDir));
+    if (liftDir.lengthSq() > 1e-6) {
+      liftDir.normalize();
+      _force.addScaledVector(liftDir, liftN);
+    } else {
+      _force.addScaledVector(_up, liftN);
+    }
+    _force.addScaledVector(_right, sideForceN);
+  }
+
+  const totalThrustN = s.engines[0].thrustN + s.engines[1].thrustN;
+  _force.addScaledVector(_fwd, totalThrustN);
+
+  // 7. Rotational Moments (Pitch, Roll, Yaw)
+  const hydAuthority = s.hydPressurePsi > 1200 ? 1.0 : 0.48; // Low hydraulics = heavy sluggish controls!
+  const controlEff = clamp((qDyn / 3200), 0.08, 1.35) * hydAuthority;
+  const trimRad = THREE.MathUtils.degToRad(ctrl.pitchTrimDeg);
+
+  // Pitch moment: elevator + trim + static stability + damping (calibrated so full S rotates cleanly without instant deep stall)
+  const pitchTargetTorque =
+    (s.elevatorDeflection * 0.56 + trimRad * 1.45 - (aoaRad - 0.055) * 1.15 - flapFrac * 0.05) * controlEff;
+  const pitchDamping = -s.pitchRate * (2.6 + controlEff * 2.8);
+  let pitchAccel = pitchTargetTorque * 2.0 + pitchDamping;
+
+  // Stall nose-drop & symmetric mild buffeting (no permanent one-sided spin kick)
+  let stallRollKick = 0;
+  if (s.stalling) {
+    pitchAccel -= 0.55;
+    stallRollKick = Math.sin(s.flightTimeSec * 8.5) * 0.25;
+  }
+
+  // Roll moment: ailerons + dihedral stability + mild spiral leveling + fuel imbalance + storm turbulence
+  const fuelImbalance = clamp((s.fuelRightKg - s.fuelLeftKg) / 1600, -1, 1);
+  const gentleSpiralStability = Math.abs(s.aileronDeflection) < 0.05 ? -s.bankRad * 0.14 : 0;
+  const rollTorque =
+    (s.aileronDeflection * 1.05 - slipRad * 0.22 + fuelImbalance * 0.22 + gentleSpiralStability) * controlEff +
+    stallRollKick +
+    (stormTurb > 0.1 ? Math.sin(s.flightTimeSec * 5.2) * stormTurb * 0.4 : 0);
+  const rollDamping = -s.rollRate * (3.2 + controlEff * 3.0);
+  const rollAccel = rollTorque * 2.1 + rollDamping;
+
+  // Yaw moment: FIXED weathervane stability (+slipRad restores nose INTO airflow, eliminating death-spiral!)
+  const asymThrustFrac = (s.engines[0].thrustN - s.engines[1].thrustN) / MAX_THRUST_PER_ENG_N;
+  const yawTorque =
+    (s.rudderDeflection * 0.95 + slipRad * 2.2 + asymThrustFrac * 0.48) * Math.max(0.25, controlEff);
+  const yawDamping = -s.yawRate * (3.4 + controlEff * 2.8);
+  const yawAccel = yawTorque * 1.45 + yawDamping;
+
+  // 8. Ground / 3-Point Spring-Damper Landing Gear Physics
+  const gearHeightM = 2.2; // CG height above ground when resting on wheels
+  const wheelBottomY = s.y - gearHeightM;
+  const rwyCheck = isOnAnyRunway(s.x, s.z, mission);
+  const groundY = rwyCheck.rwy ? rwyCheck.rwy.elevationM : 0;
+
+  const wasOnGround = s.onGround;
+  if (wheelBottomY <= groundY + 0.02) {
+    // Check gear-up belly crash!
+    if (s.gearPos < 0.75 && s.hasTakenOff && s.groundSpeedKts > 30) {
+      s.crashed = true;
+      s.crashReason = '起落架未放下锁死，机腹擦地坠毁！(TOO LOW GEAR)';
+      return;
+    }
+
+    const compression = Math.max(0, groundY - wheelBottomY);
+    s.onGround = true;
+    s.mainGearCompression = clamp(compression / 0.55, 0, 1);
+    s.noseGearCompression = clamp((compression - Math.sin(s.pitchRad) * 2.2) / 0.55, 0, 1);
+
+    // Record touchdown on first contact after being airborne
+    if (!wasOnGround && s.hasTakenOff) {
+      const tdVsFpm = Math.abs(s.vsFpm);
+      if (tdVsFpm > 920) {
+        s.crashed = true;
+        s.crashReason = `接地垂直速度过大 (${Math.round(tdVsFpm)} fpm)，主起落架结构折损！`;
+        return;
+      }
+      if (Math.abs(THREE.MathUtils.radToDeg(s.bankRad)) > 14) {
+        s.crashed = true;
+        s.crashReason = `接地坡度过大 (${Math.round(Math.abs(THREE.MathUtils.radToDeg(s.bankRad)))}°)，翼尖擦地！`;
+        return;
+      }
+
+      if (!s.touchdownRecorded) {
+        s.touchdownRecorded = true;
+        s.touchdownVsFpm = s.vsFpm;
+        const destCoord = getRunwayCoords(s.x, s.z, mission.arrival);
+        s.touchdownCenterlineM = destCoord.crossM;
+        // Aiming point is 300m past threshold
+        s.touchdownZoneErrM = destCoord.alongM - 300;
+      }
+
+      // Bounce physics if hard landing (> 520 fpm)
+      if (tdVsFpm > 520 && s.vy < -2.6) {
+        s.vy = Math.abs(s.vy) * 0.36;
+      }
+    }
+
+    // Spring-damper normal force
+    const kSpring = MASS_KG * GRAVITY * 5.2;
+    const cDamper = MASS_KG * 4.4;
+    const normalForce = Math.max(0, kSpring * compression - cDamper * s.vy);
+    _force.y += normalForce;
+
+    // Ground attitude alignment (level roll, restrict nose-down below -1°, prevent tailstrike > 13.5°)
+    s.bankRad *= Math.max(0, 1 - 10 * dt);
+    s.rollRate *= Math.max(0, 1 - 14 * dt);
+
+    // Rotation on ground: allow nose up above 85 kts, otherwise keep nose on tarmac
+    const minPitch = THREE.MathUtils.degToRad(-0.5);
+    const maxPitch = THREE.MathUtils.degToRad(13.5);
+    if (s.iasKts < 80) {
+      s.pitchRad *= Math.max(0, 1 - 8 * dt);
+      s.pitchRate *= Math.max(0, 1 - 10 * dt);
+    } else {
+      s.pitchRate += pitchAccel * dt;
+      s.pitchRad = clamp(s.pitchRad + s.pitchRate * dt, minPitch, maxPitch);
+      if (s.pitchRad <= minPitch + 0.001 && s.pitchRate < 0) s.pitchRate = 0;
+    }
+
+    // Lateral tire grip (resists crosswind crab slide on runway)
+    const vGroundFwd = s.vx * _fwd.x + s.vz * _fwd.z;
+    const vGroundRight = s.vx * _right.x + s.vz * _right.z;
+    const gripFactor = mission.runwayWet ? 0.62 : 1.0;
+    const latFriction = -vGroundRight * MASS_KG * 4.8 * gripFactor;
+    _force.x += _right.x * latFriction;
+    _force.z += _right.z * latFriction;
+
+    // Rolling resistance + Parking brake + Manual brake + Gentle landing autobrake
+    let brakeCmd = input.brake;
+    if (ctrl.parkingBrake) brakeCmd = 1.0;
+    else if (s.touchdownRecorded && ctrl.throttleL <= 0.05 && ctrl.throttleR <= 0.05 && s.hydPressurePsi > 1200) {
+      // Gentle automatic landing deceleration as designed in v1.1!
+      brakeCmd = Math.max(brakeCmd, 0.36);
+    }
+    const offRunwayDrag = rwyCheck.onRunway ? 0.018 : 0.14;
+    const brakeCoeff = (offRunwayDrag + brakeCmd * (mission.runwayWet ? 0.24 : 0.38)) * (s.hydPressurePsi > 1000 || ctrl.parkingBrake ? 1 : 0.35);
+    const frictionForce = Math.min(Math.abs(vGroundFwd) * MASS_KG * 8, MASS_KG * GRAVITY * brakeCoeff);
+    if (Math.abs(vGroundFwd) > 0.05) {
+      const sign = Math.sign(vGroundFwd);
+      _force.x -= _fwd.x * sign * frictionForce;
+      _force.z -= _fwd.z * sign * frictionForce;
+    } else if (brakeCmd > 0.2 && Math.abs(totalThrustN) < MASS_KG * GRAVITY * 0.25) {
+      s.vx = 0;
+      s.vz = 0;
+    }
+
+    // Nosewheel steering + rudder steering on ground
+    const steerRate =
+      s.groundSpeedKts < 45
+        ? s.rudderDeflection * 0.45 * clamp(s.groundSpeedKts / 8, 0, 1)
+        : s.rudderDeflection * 0.16;
+    const asymGroundYaw = asymThrustFrac * 0.09 * clamp(s.groundSpeedKts / 30, 0, 1);
+    s.headingRad = THREE.MathUtils.degToRad(wrapDeg(THREE.MathUtils.radToDeg(s.headingRad + (steerRate + asymGroundYaw) * dt)));
+    s.yawRate = steerRate;
+
+    // Prevent sinking underground
+    if (s.y < groundY + gearHeightM - 0.35) {
+      s.y = groundY + gearHeightM - 0.35;
+      if (s.vy < 0) s.vy = 0;
+    }
+  } else {
+    s.onGround = false;
+    s.mainGearCompression = 0;
+    s.noseGearCompression = 0;
+    if (s.aglFt > 35) s.hasTakenOff = true;
+
+    // Integrate airborne rotational rates
+    s.pitchRate = clamp(s.pitchRate + pitchAccel * dt, -0.65, 0.65);
+    s.rollRate = clamp(s.rollRate + rollAccel * dt, -0.95, 0.95);
+    s.yawRate = clamp(s.yawRate + yawAccel * dt, -0.45, 0.45);
+
+    s.pitchRad = clamp(s.pitchRad + s.pitchRate * dt, -Math.PI * 0.38, Math.PI * 0.38);
+    s.bankRad = clamp(s.bankRad + s.rollRate * dt, -Math.PI * 0.44, Math.PI * 0.44);
+
+    // Smooth coordinated turn rate blended with aerodynamic yaw
+    const turnRateRad =
+      tasMs > 28 ? (GRAVITY * Math.tan(clamp(s.bankRad, -0.95, 0.95))) / tasMs : 0;
+    s.headingRad = THREE.MathUtils.degToRad(
+      wrapDeg(THREE.MathUtils.radToDeg(s.headingRad + (turnRateRad * 0.85 + s.yawRate * 0.45) * dt))
+    );
+  }
+
+  // 9. Linear integration & G-force calculation
+  const ax = _force.x / MASS_KG;
+  const ay = _force.y / MASS_KG;
+  const az = _force.z / MASS_KG;
+
+  s.vx += ax * dt;
+  s.vy += ay * dt;
+  s.vz += az * dt;
+
+  s.x += s.vx * dt;
+  s.y += s.vy * dt;
+  s.z += s.vz * dt;
+
+  // Proper G-force (felt load factor along aircraft up axis)
+  const feltAx = ax;
+  const feltAy = ay + GRAVITY;
+  const feltAz = az;
+  const gVal = (feltAx * _up.x + feltAy * _up.y + feltAz * _up.z) / GRAVITY;
+  s.gForce += (gVal - s.gForce) * Math.min(1, dt * 12);
+
+  if (s.hasTakenOff && !s.onGround) {
+    s.maxG = Math.max(s.maxG, s.gForce);
+    s.minG = Math.min(s.minG, s.gForce);
+    s.maxBankDeg = Math.max(s.maxBankDeg, Math.abs(THREE.MathUtils.radToDeg(s.bankRad)));
+  }
+
+  // Hard ground impact crash safety check (e.g. diving steeply)
+  if (s.y < groundY + 1.0 && !s.onGround) {
+    s.crashed = true;
+    s.crashReason = '撞地坠毁 (CFIT)！请留意下滑道与 GPWS 警告。';
+  }
+}
+
+function updateAutopilotAndControls(
+  s: AircraftState,
+  input: FlightInput,
+  mission: MissionConfig,
+  dt: number
+): void {
+  const ctrl = s.controls;
+
+  // Disconnect AP if manual override is strong, stalling, pitot iced, or on ground
+  if (ctrl.apMaster) {
+    const strongManual = Math.abs(input.pitch) > 0.45 || Math.abs(input.roll) > 0.45;
+    if (strongManual || s.stalling || s.pitotIced || s.onGround || !s.elecMainBusOk) {
+      ctrl.apMaster = false;
+      ctrl.appArmed = false;
+      s.locCaptured = false;
+      s.gsCaptured = false;
+      s.apDisconnectAlarmTimer = 2.6;
+    }
+  }
+
+  // Compute Flight Director target bank & pitch
+  const curHdgDeg = wrapDeg(THREE.MathUtils.radToDeg(s.headingRad));
+  let targetBankDeg = 0;
+  let targetPitchDeg = 2.5;
+
+  if (ctrl.appArmed && s.ilsInRange && s.locCaptured) {
+    // Track actual arrival runway ILS localizer course
+    const rwyHdg = mission.arrival.headingDeg;
+    const interceptCourse = clamp(s.locDevDots * 16, -28, 28);
+    const desiredHdg = wrapDeg(rwyHdg + interceptCourse);
+    const err = shortestAngleDeg(curHdgDeg, desiredHdg);
+    targetBankDeg = clamp(err * 1.4, -25, 25);
+  } else if (ctrl.hdgHold) {
+    const err = shortestAngleDeg(curHdgDeg, ctrl.hdgSelected);
+    targetBankDeg = clamp(err * 1.35, -25, 25);
+  }
+
+  if (ctrl.appArmed && s.gsCaptured) {
+    // Track 3-degree glideslope (~ -700 fpm at 135 kts)
+    const targetVsFpm = -s.groundSpeedKts * 5.2 + s.gsDevDots * 420;
+    const vsErr = targetVsFpm - s.vsFpm;
+    targetPitchDeg = clamp(1.2 + vsErr * 0.0045, -7, 8);
+  } else if (ctrl.altHold) {
+    const altErrFt = ctrl.altSelected - s.altitudeFt;
+    const targetVsFpm = clamp(altErrFt * 2.4, -1800, 2200);
+    const vsErr = targetVsFpm - s.vsFpm;
+    targetPitchDeg = clamp(2.0 + vsErr * 0.0045, -8, 13);
+  }
+
+  s.fdBankDeg = targetBankDeg;
+  s.fdPitchDeg = targetPitchDeg;
+
+  // Apply AP or manual controls
+  if (ctrl.apMaster) {
+    const bankErrRad = THREE.MathUtils.degToRad(targetBankDeg) - s.bankRad;
+    const pitchErrRad = THREE.MathUtils.degToRad(targetPitchDeg) - s.pitchRad;
+    s.aileronDeflection = clamp(bankErrRad * 2.4 - s.rollRate * 0.8, -0.75, 0.75);
+    const elevCmd = clamp(pitchErrRad * 2.8 - s.pitchRate * 1.1, -0.65, 0.65);
+    s.elevatorDeflection = elevCmd;
+    // AP auto-trims slowly to unload elevator
+    ctrl.pitchTrimDeg = clamp(ctrl.pitchTrimDeg + elevCmd * 1.8 * dt, -8, 12);
+    s.rudderDeflection = clamp(-s.slipDeg * 0.04, -0.4, 0.4);
+  } else {
+    s.elevatorDeflection = input.pitch;
+    s.aileronDeflection = input.roll;
+    s.rudderDeflection = input.yaw;
+  }
+
+  // Autothrottle (A/THR)
+  if (ctrl.athrOn && !s.onGround && s.elecMainBusOk) {
+    if (s.pitotIced) {
+      // Pitot icing fools A/THR!
+      ctrl.athrOn = false;
+    } else {
+      const spdErr = ctrl.spdSelected - s.displayedIasKts;
+      const thrRate = clamp(spdErr * 0.025, -0.35, 0.35) * dt;
+      if (s.engines[0].running && !ctrl.fireHandle1Pulled) {
+        ctrl.throttleL = clamp(ctrl.throttleL + thrRate, 0.05, 0.96);
+      }
+      if (s.engines[1].running && !ctrl.fireHandle2Pulled) {
+        ctrl.throttleR = clamp(ctrl.throttleR + thrRate, 0.05, 0.96);
+      }
+    }
+  }
+}

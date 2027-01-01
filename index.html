@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>临界航班 Project Cleared — RJ-200 3D 驾驶舱模拟</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene-canvas"></canvas>
+
+      <!-- Virtual Yoke Reticle (Visible when Space toggles Mouse Virtual Yoke) -->
+      <div id="virtual-yoke-overlay" class="hidden">
+        <div class="vy-box">
+          <div class="vy-cross-h"></div>
+          <div class="vy-cross-v"></div>
+          <div id="vy-dot" class="vy-dot"></div>
+          <div class="vy-label">鼠标虚拟操纵盘 (Space 切回点舱)</div>
+        </div>
+      </div>
+
+      <!-- Hover Tooltip & Gamepad Pure Cursor -->
+      <div id="cockpit-tooltip" class="hidden"></div>
+      <div id="gamepad-cursor" class="hidden"></div>
+
+      <!-- Top ATC & Camera Bar -->
+      <div id="top-hud" class="hidden">
+        <div class="hud-left">
+          <button id="btn-menu" class="hud-btn" title="返回关卡菜单">☰ 菜单</button>
+          <div id="camera-tabs" class="cam-tabs">
+            <button data-cam="0" class="cam-btn active">1 主仪表</button>
+            <button data-cam="1" class="cam-btn">2 顶板</button>
+            <button data-cam="2" class="cam-btn">3 油门台</button>
+            <button data-cam="3" class="cam-btn">4 窗外</button>
+            <button data-cam="4" class="cam-btn cam-ext">5 外部3D</button>
+          </div>
+          <button id="btn-toggle-yoke" class="hud-btn" title="隐藏/显示驾驶盘 (H)">驾驶盘</button>
+        </div>
+
+        <div id="atc-bar" class="atc-bar">
+          <span class="atc-tag">ATC</span>
+          <span id="atc-text">准备就绪，等待放行...</span>
+          <button id="btn-atc-ack" class="atc-ack hidden">复诵 (C)</button>
+        </div>
+
+        <div class="hud-right">
+          <span id="input-badge" class="badge">键鼠</span>
+          <button id="btn-qrh" class="hud-btn warn-outline">检查单 (Tab)</button>
+          <button id="btn-audio" class="hud-btn" title="音效开关 (M)">🔊</button>
+        </div>
+      </div>
+
+      <!-- Left Live Flight Phase Guidance Card (Clear Takeoff / Climb / Approach Status!) -->
+      <div id="guidance-card" class="guidance-card hidden">
+        <div class="guidance-head">
+          <span id="guidance-phase-pill" class="phase-pill">航前准备</span>
+          <span id="guidance-dest" class="guidance-dest">DME -- NM</span>
+        </div>
+        <div id="guidance-alert" class="guidance-alert hidden"></div>
+        <div id="guidance-steps" class="guidance-steps"></div>
+      </div>
+
+      <!-- Left Vertical Throttle & Reverse Quick Gauge -->
+      <div id="throttle-gauge" class="throttle-gauge hidden">
+        <div class="tg-label">油门</div>
+        <div class="tg-track">
+          <div class="tg-rev-zone"></div>
+          <div id="tg-fill" class="tg-fill"></div>
+          <div id="tg-marker" class="tg-marker"></div>
+        </div>
+        <div id="tg-val" class="tg-val">0%</div>
+        <div class="tg-keys">R↑ F↓</div>
+      </div>
+
+      <!-- Exterior 3D Chase View Minimal Aviation HUD (Auto-shown in View 5) -->
+      <div id="ext-hud" class="ext-hud hidden">
+        <div class="ext-horizon-wrap">
+          <div id="ext-horizon-line" class="ext-horizon-line"></div>
+          <div class="ext-center-mark"></div>
+        </div>
+        <div id="ext-callout" class="ext-callout hidden"></div>
+        <div class="ext-hint">外部 3D 视角 · 右键拖动 360° 环绕飞机 · 滚轮拉近拉远 · 按 1 返回驾驶舱</div>
+      </div>
+
+      <!-- Cabin Intercom Toast -->
+      <div id="intercom-toast" class="hidden">
+        <span class="ic-tag">客舱内话</span>
+        <span id="intercom-text"></span>
+      </div>
+
+      <!-- Bottom Compact Aviation Instrument Strip -->
+      <div id="bottom-hud" class="hidden">
+        <div class="telemetry-strip" id="telemetry-strip">
+          <div class="pill"><span class="p-k">IAS</span><strong id="hud-ias">0</strong><span class="p-u">kt</span></div>
+          <div class="pill"><span class="p-k">ALT</span><strong id="hud-alt">0</strong><span class="p-u">ft</span></div>
+          <div class="pill"><span class="p-k">V/S</span><strong id="hud-vs">0</strong><span class="p-u">fpm</span></div>
+          <div class="pill"><span class="p-k">HDG</span><strong id="hud-hdg">090</strong><span class="p-u">°</span></div>
+          <div class="pill"><span class="p-k">仰角</span><strong id="hud-pitch">0.0</strong><span class="p-u">°</span></div>
+          <div class="pill"><span class="p-k">N1</span><strong id="hud-n1">0/0</strong><span class="p-u">%</span></div>
+          <div class="pill"><span class="p-k">襟翼</span><strong id="hud-flap">0°</strong></div>
+          <div class="pill"><span class="p-k">配平</span><strong id="hud-trim">0.0°</strong></div>
+          <div class="pill"><span class="p-k">起落架</span><strong id="hud-gear">下放</strong></div>
+          <div class="pill"><span class="p-k">刹车</span><strong id="hud-brk">驻车</strong></div>
+        </div>
+        <div class="controls-hint">
+          <span><b>P</b> 驻车刹</span>
+          <span><b>R/F</b> 油门/反推</span>
+          <span><b>S/W</b> 抬头/低头</span>
+          <span><b>A/D</b> 滚转</span>
+          <span><b>Q/E</b> 方向舵</span>
+          <span><b>Z/X</b> 配平</span>
+          <span><b>G</b> 起落架</span>
+          <span><b>[/]</b> 襟翼</span>
+          <span><b>B</b> 脚刹</span>
+          <span><b>Space</b> 虚拟摇杆</span>
+          <span><b>1~5</b> 切视角</span>
+        </div>
+      </div>
+
+      <!-- QRH & Checklist Kneeboard -->
+      <aside id="qrh-panel" class="qrh-panel hidden">
+        <div class="qrh-header">
+          <span>RJ-200 机长膝板 (Checklist & QRH)</span>
+          <button id="btn-close-qrh" class="icon-btn">✕</button>
+        </div>
+        <div class="qrh-tabs">
+          <button id="tab-checklist" class="qrh-tab active">正常流程检查单</button>
+          <button id="tab-emergency" class="qrh-tab">特情排障 QRH</button>
+          <button id="tab-controls" class="qrh-tab">手柄/操作指南</button>
+        </div>
+        <div id="qrh-content" class="qrh-content"></div>
+      </aside>
+
+      <!-- Mission Selector / Title Overlay -->
+      <div id="menu-overlay" class="overlay">
+        <div class="menu-card">
+          <div class="menu-header">
+            <div class="logo-badge">RJ-200 SIMULATOR // GDD v1.1</div>
+            <h1>临界航班 <span>Project Cleared</span></h1>
+            <p class="subtitle">
+              19 项真联动 3D 驾驶舱 · 第三人称 3D 追尾环绕视角 · 120Hz 气动物理 · 支持手柄与鼠标虚拟操纵盘
+            </p>
+          </div>
+
+          <div id="mission-grid" class="mission-grid"></div>
+
+          <div class="menu-footer">
+            <div class="device-status" id="menu-gamepad-status">
+              🎮 未检测到手柄 — 可随时插入 Xbox/PS 手柄或 USB 飞行摇杆，或按 Space 使用鼠标虚拟操纵盘
+            </div>
+            <div class="menu-tips">
+              <span>🛫 建议先选 <b>Lv.1</b> 体验起飞，随时按 <b>5</b> 切换外部 3D 第三视角观察机身与跑道</span>
+              <span>📌 左上角自带实时起飞/降落步骤指引，按 <b>Tab</b> 随时查看完整检查单</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Blackbox FDM Debrief Modal -->
+      <div id="debrief-overlay" class="overlay hidden">
+        <div class="debrief-card">
+          <div class="debrief-top">
+            <div>
+              <div class="logo-badge">FDM BLACKBOX REPORT</div>
+              <h2 id="debrief-title">航班结算报告</h2>
+              <p id="debrief-subtitle" class="subtitle"></p>
+            </div>
+            <div id="debrief-grade" class="grade-stamp">A</div>
+          </div>
+
+          <div id="debrief-metrics" class="debrief-metrics"></div>
+          <div id="debrief-events" class="debrief-events"></div>
+
+          <div class="debrief-actions">
+            <button id="btn-retry" class="primary-btn">重新执飞本航线</button>
+            <button id="btn-next-mission" class="primary-btn alt">下一关航线</button>
+            <button id="btn-debrief-menu" class="secondary-btn">返回航线选择</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
