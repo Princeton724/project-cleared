@@ -25,12 +25,16 @@ const PHASE_LABELS: Record<FlightPhase, string> = {
 };
 
 export interface HudCallbacks {
-  onSelectMission: (mission: MissionConfig) => void;
+  onSelectMission: (mission: MissionConfig, startOnFinal: boolean) => void;
   onCameraPreset: (idx: number) => void;
   onToggleYoke: () => void;
   onAtcAck: () => void;
   onToggleMute: () => void;
   onCycleWeather: () => void;
+  onCycleTimeScale: () => void;
+  onToggleGuides: () => void;
+  onResumePause: () => void;
+  onRetryFinal: () => void;
   onRetry: () => void;
   onNextMission: () => void;
   onReturnMenu: () => void;
@@ -67,6 +71,9 @@ export class HudController {
   private btnToggleYoke = document.getElementById('btn-toggle-yoke')!;
   private btnAudio = document.getElementById('btn-audio')!;
   private btnWeather = document.getElementById('btn-weather')!;
+  private btnTimeScale = document.getElementById('btn-timescale')!;
+  private btnGuides = document.getElementById('btn-guides')!;
+  private pauseOverlay = document.getElementById('pause-overlay')!;
   private lightningFlashEl = document.getElementById('lightning-flash')!;
   private frostOverlayEl = document.getElementById('frost-overlay')!;
   private camBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.cam-btn'));
@@ -121,8 +128,20 @@ export class HudController {
         <h3>${m.title}</h3>
         <div class="mission-meta">${m.subtitle}</div>
         <p class="mission-desc">${m.description}</p>
+        <div class="mission-actions-row">
+          <button class="mission-btn-full">🛫 完整航程</button>
+          <button class="mission-btn-final">🛬 直飞五边降落</button>
+        </div>
       `;
-      card.addEventListener('click', () => this.callbacks.onSelectMission(m));
+      card.querySelector('.mission-btn-full')!.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.callbacks.onSelectMission(m, false);
+      });
+      card.querySelector('.mission-btn-final')!.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.callbacks.onSelectMission(m, true);
+      });
+      card.addEventListener('click', () => this.callbacks.onSelectMission(m, false));
       this.missionGrid.appendChild(card);
     }
   }
@@ -133,8 +152,15 @@ export class HudController {
     this.btnAtcAck.addEventListener('click', () => this.callbacks.onAtcAck());
     this.btnAudio.addEventListener('click', () => this.callbacks.onToggleMute());
     this.btnWeather.addEventListener('click', () => this.callbacks.onCycleWeather());
+    this.btnTimeScale.addEventListener('click', () => this.callbacks.onCycleTimeScale());
+    this.btnGuides.addEventListener('click', () => this.callbacks.onToggleGuides());
     document.getElementById('btn-qrh')!.addEventListener('click', () => this.toggleQrh());
     document.getElementById('btn-close-qrh')!.addEventListener('click', () => this.toggleQrh(false));
+
+    document.getElementById('btn-pause-resume')!.addEventListener('click', () => this.callbacks.onResumePause());
+    document.getElementById('btn-pause-final')!.addEventListener('click', () => this.callbacks.onRetryFinal());
+    document.getElementById('btn-pause-restart')!.addEventListener('click', () => this.callbacks.onRetry());
+    document.getElementById('btn-pause-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
 
     this.camBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -147,6 +173,7 @@ export class HudController {
     this.qrhTabBtns[1].addEventListener('click', () => this.setQrhTab('emergency'));
     this.qrhTabBtns[2].addEventListener('click', () => this.setQrhTab('controls'));
 
+    document.getElementById('btn-retry-final')!.addEventListener('click', () => this.callbacks.onRetryFinal());
     document.getElementById('btn-retry')!.addEventListener('click', () => this.callbacks.onRetry());
     this.btnNextMission.addEventListener('click', () => this.callbacks.onNextMission());
     document.getElementById('btn-debrief-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
@@ -155,6 +182,7 @@ export class HudController {
   public showMenu(): void {
     this.menuOverlay.classList.remove('hidden');
     this.debriefOverlay.classList.add('hidden');
+    this.pauseOverlay.classList.add('hidden');
     this.topHud.classList.add('hidden');
     this.bottomHud.classList.add('hidden');
     this.guidanceCard.classList.add('hidden');
@@ -169,6 +197,7 @@ export class HudController {
   public showInFlight(): void {
     this.menuOverlay.classList.add('hidden');
     this.debriefOverlay.classList.add('hidden');
+    this.pauseOverlay.classList.add('hidden');
     this.topHud.classList.remove('hidden');
     this.bottomHud.classList.remove('hidden');
     this.guidanceCard.classList.remove('hidden');
@@ -186,6 +215,20 @@ export class HudController {
 
   public setAudioBtnState(muted: boolean): void {
     this.btnAudio.textContent = muted ? '🔇' : '🔊';
+  }
+
+  public setTimeScaleState(scale: number): void {
+    this.btnTimeScale.textContent = `⏩ ${scale}x`;
+    this.btnTimeScale.classList.toggle('fast-active', scale > 1);
+  }
+
+  public setGuidesState(on: boolean): void {
+    this.btnGuides.textContent = on ? '🟦 引导框' : '⬜ 引导:关';
+    this.btnGuides.classList.toggle('active-guide', on);
+  }
+
+  public setPaused(paused: boolean): void {
+    this.pauseOverlay.classList.toggle('hidden', !paused);
   }
 
   public toggleQrh(force?: boolean): void {

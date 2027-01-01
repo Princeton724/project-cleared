@@ -68,6 +68,118 @@ body,
   font-weight: 600;
 }
 
+.hud-btn.active-guide {
+  border-color: rgba(34, 197, 94, 0.65);
+  color: #86efac;
+}
+
+.hud-btn.fast-active {
+  border-color: rgba(245, 158, 11, 0.9);
+  background: rgba(245, 158, 11, 0.25);
+  color: #fde68a;
+  font-weight: 700;
+}
+
+/* 3D Projected Target Runway/Carrier Diamond */
+.target-rwy-marker {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.trm-diamond {
+  width: 14px;
+  height: 14px;
+  border: 2px solid #22c55e;
+  transform: rotate(45deg);
+  box-shadow: 0 0 10px rgba(34, 197, 94, 0.9);
+}
+
+.trm-name {
+  font-size: 11px;
+  font-weight: 700;
+  color: #86efac;
+  background: rgba(6, 12, 22, 0.78);
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.trm-dist {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: #bae6fd;
+  background: rgba(6, 12, 22, 0.72);
+  padding: 0px 5px;
+  border-radius: 3px;
+}
+
+/* Pause Card & Mission Card Quick Final Button */
+.pause-card {
+  width: 100%;
+  max-width: 440px;
+  background: rgba(10, 17, 30, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 14px;
+  padding: 24px;
+  text-align: center;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8);
+}
+
+.pause-card h2 {
+  margin: 0 0 6px;
+}
+
+.pause-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.mission-actions-row {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+}
+
+.mission-btn-full,
+.mission-btn-final {
+  flex: 1;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: none;
+}
+
+.mission-btn-full {
+  background: rgba(56, 189, 248, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+}
+
+.mission-btn-full:hover {
+  background: rgba(56, 189, 248, 0.35);
+}
+
+.mission-btn-final {
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+
+.mission-btn-final:hover {
+  background: rgba(245, 158, 11, 0.34);
+}
+
 /* Top HUD */
 #top-hud {
   position: fixed;
