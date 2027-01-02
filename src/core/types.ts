@@ -1,5 +1,7 @@
 export type MainPwrMode = 'OFF' | 'ON' | 'APU';
 export type SpeedbrakeMode = 'RET' | 'ARMED' | 'FULL';
+export type AutobrakeMode = 'RTO' | 'OFF' | 'LOW' | 'MED' | 'MAX';
+export type NdRangeNm = 5 | 10 | 20 | 40;
 export type RunwayStyle = 'AIRPORT' | 'CARRIER' | 'COUNTRY_ROAD' | 'SEA_ISLAND' | 'CLIFF_SLOPE';
 export type WeatherPreset = 'CLEAR' | 'RAIN' | 'STORM' | 'HAIL';
 export type SparkOrigin = 'TAIL' | 'GEAR' | 'BELLY' | 'WING_L' | 'WING_R';
@@ -100,18 +102,29 @@ export interface MissionConfig {
 }
 
 export interface CockpitControls {
-  // Main panel & MCP (7 items)
+  // Main panel, EFIS & MCP controls
   masterWarnLit: boolean;
   masterCautionLit: boolean;
   apMaster: boolean;
+  fdEnabled: boolean;
+  lnavArmed: boolean;
   hdgSelected: number; // 0..359
   hdgHold: boolean;
   altSelected: number; // ft
   altHold: boolean;
+  vsHold: boolean;
+  vsSelectedFpm: number; // -2500 .. +2500 fpm
   spdSelected: number; // kts
   athrOn: boolean;
   appArmed: boolean;
+  ndRangeNm: NdRangeNm;
+  baroHpa: number; // 980..1045 (1013 = STD)
+  autobrakeMode: AutobrakeMode;
   gearLeverDown: boolean;
+  yawDamper: boolean;
+  fpvEnabled: boolean;
+  rollAssistStrength: number; // 0..1 micro-bank auto-level assist
+  controlSensitivity: number; // 0.5..1.5 flight control sensitivity
 
   // Pedestal (6 groups / 7 physical controls)
   throttleL: number; // -0.35 (REV) .. 1.0 (TOGA)
@@ -225,6 +238,9 @@ export interface AircraftState {
   vsFpm: number;
   aoaDeg: number;
   slipDeg: number;
+  flightPathPitchRad: number;
+  flightPathYawRad: number;
+  trackDriftDeg: number;
   gForce: number;
   oatC: number;
 

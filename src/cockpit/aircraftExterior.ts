@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AircraftState, MissionConfig } from '../core/types';
 import {
   createBrushedMetalTexture,
@@ -116,6 +117,17 @@ function createSweptAirfoilWingGeo(
  */
 export class AircraftExterior {
   public root = new THREE.Group();
+  private glbExteriorGroup = new THREE.Group();
+  private glbLoaded = false;
+  private glbGearNose = new THREE.Group();
+  private glbGearLeft = new THREE.Group();
+  private glbGearRight = new THREE.Group();
+  private glbLightBeamGroup = new THREE.Group();
+  private glbFire1Mesh!: THREE.Mesh;
+  private glbFire2Mesh!: THREE.Mesh;
+  private glbEng1GlowMat!: THREE.MeshBasicMaterial;
+  private glbEng2GlowMat!: THREE.MeshBasicMaterial;
+
   private fuselageGroup = new THREE.Group();
   private wingsAndEnginesGroup = new THREE.Group();
   private particleGroup = new THREE.Group();
@@ -164,12 +176,174 @@ export class AircraftExterior {
 
   constructor(scene: THREE.Scene) {
     this.smokeTex = createSmokeTexture();
-    this.root.add(this.fuselageGroup, this.wingsAndEnginesGroup);
+    this.root.add(this.glbExteriorGroup, this.fuselageGroup, this.wingsAndEnginesGroup);
+    this.glbExteriorGroup.visible = false;
     this.buildAirframe();
+    this.buildGlbAttachmentsAndLoad();
     this.initWingtipVortices();
     scene.add(this.root);
     scene.add(this.particleGroup);
     scene.add(this.vortexGroup);
+  }
+
+  /**
+   * Loads the real CC-BY-4.0 Blender-modeled twin-jet airliner (./models/rj200.glb)
+   * and attaches precisely aligned retractable oleo landing gear, HDR lights, Tyndall cones & fire/exhaust!
+   */
+  private buildGlbAttachmentsAndLoad(): void {
+    const whitePaint = new THREE.MeshStandardMaterial({ color: 0xeff4fa, roughness: 0.28, metalness: 0.22 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.16, metalness: 0.88 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x151820, roughness: 0.92, metalness: 0.05 });
+
+    // 1. Retractable 3-Point Oleo Landing Gear extending cleanly from GLB belly down to exact runway level (y = -2.20)
+    const buildGlbGear = (grp: THREE.Group, x: number, y: number, z: number, strutLen: number, dual: boolean) => {
+      grp.position.set(x, y, z);
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.10, strutLen * 0.62, 12), whitePaint);
+      upper.position.y = -strutLen * 0.31;
+      const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, strutLen * 0.42, 12), chromeMat);
+      piston.position.y = -strutLen * 0.72;
+      const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, strutLen * 0.55, 8), whitePaint);
+      brace.position.set(x === 0 ? 0 : -Math.sign(x) * 0.25, -strutLen * 0.34, x === 0 ? 0.24 : 0);
+      brace.rotation.z = x === 0 ? 0 : Math.sign(x) * 0.52;
+      brace.rotation.x = x === 0 ? -0.45 : 0;
+      grp.add(upper, piston, brace);
+
+      const wheelR = dual ? 0.36 : 0.28;
+      const wheelY = -strutLen + wheelR;
+      const wheelGeo = new THREE.CylinderGeometry(wheelR, wheelR, 0.24, 20);
+      const hubGeo = new THREE.CylinderGeometry(wheelR * 0.48, wheelR * 0.48, 0.26, 12);
+      const addW = (wx: number) => {
+        const w = new THREE.Mesh(wheelGeo, tireMat);
+        w.rotation.z = Math.PI / 2;
+        w.position.set(wx, wheelY, 0);
+        w.castShadow = true;
+        const h = new THREE.Mesh(hubGeo, chromeMat);
+        h.rotation.z = Math.PI / 2;
+        h.position.set(wx, wheelY, 0);
+        grp.add(w, h);
+      };
+      if (dual) {
+        addW(-0.22);
+        addW(0.22);
+      } else {
+        addW(-0.14);
+        addW(0.14);
+      }
+      this.glbExteriorGroup.add(grp);
+    };
+    // Fitted GLB belly sits at y=-0.33, nose at z=-11.88 -> extend struts down to exact y=-2.20!
+    buildGlbGear(this.glbGearNose, 0, -0.32, -8.5, 1.88, false);
+    buildGlbGear(this.glbGearLeft, -2.35, -0.25, 0.35, 1.95, true);
+    buildGlbGear(this.glbGearRight, 2.35, -0.25, 0.35, 1.95, true);
+
+    // 2. HDR Navigation, Strobe, Anti-Collision Beacons & Volumetric Landing Light Cones at exact GLB coords
+    const topBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), this.beaconMat);
+    topBeacon.position.set(0, 2.42, 0.4);
+    const botBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), this.beaconMat);
+    botBeacon.position.set(0, -0.38, 1.1);
+    this.glbExteriorGroup.add(topBeacon, botBeacon);
+
+    const beamGeo = new THREE.ConeGeometry(7.0, 68, 20, 1, true);
+    beamGeo.translate(0, -34, 0);
+    beamGeo.rotateX(-Math.PI / 2);
+
+    for (const side of [-1, 1] as const) {
+      // Wingtip nav & strobe pinned to exact GLB sharklet tips (±11.98, 3.12, 3.71)
+      const nav = new THREE.Mesh(
+        new THREE.SphereGeometry(0.15, 8, 8),
+        new THREE.MeshBasicMaterial({
+          color: side === -1 ? new THREE.Color(2.6, 0.15, 0.2) : new THREE.Color(0.15, 2.6, 0.45),
+          toneMapped: false,
+        })
+      );
+      nav.position.set(side * 11.96, 3.10, 3.55);
+      const strobe = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), this.strobeMat);
+      strobe.position.set(side * 11.98, 3.14, 3.85);
+      this.glbExteriorGroup.add(nav, strobe);
+
+      // Wing-root landing lights & Tyndall beams
+      const lLight = new THREE.Mesh(new THREE.SphereGeometry(0.20, 8, 8), this.landingLightMat);
+      lLight.position.set(side * 1.95, 0.22, -2.05);
+      this.glbExteriorGroup.add(lLight);
+
+      const cone = new THREE.Mesh(beamGeo, this.lightBeamMat);
+      cone.position.set(side * 1.95, 0.22, -2.15);
+      cone.rotation.x = -0.05;
+      this.glbLightBeamGroup.add(cone);
+    }
+    this.glbExteriorGroup.add(this.glbLightBeamGroup);
+
+    // 3. Twin Engine Exhaust Glow & Engine Fire Cones aligned to exact GLB engine exhausts (±3.30, -0.57, -0.45)
+    const makeGlbExhaust = (side: -1 | 1) => {
+      const glowMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0.45, 1.45, 2.4),
+        transparent: true,
+        opacity: 0.15,
+        toneMapped: false,
+      });
+      const exh = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.65, 12), glowMat);
+      exh.rotation.x = Math.PI / 2;
+      exh.position.set(side * 3.30, -0.57, 0.35);
+
+      const fire = new THREE.Mesh(
+        new THREE.ConeGeometry(0.85, 5.2, 12),
+        new THREE.MeshBasicMaterial({
+          color: new THREE.Color(2.8, 0.95, 0.15),
+          transparent: true,
+          opacity: 0.88,
+          toneMapped: false,
+        })
+      );
+      fire.rotation.x = Math.PI / 2;
+      fire.position.set(side * 3.30, -0.57, 1.95);
+      fire.visible = false;
+      this.glbExteriorGroup.add(exh, fire);
+      return { glowMat, fire };
+    };
+    const ge1 = makeGlbExhaust(-1);
+    const ge2 = makeGlbExhaust(1);
+    this.glbEng1GlowMat = ge1.glowMat;
+    this.glbEng2GlowMat = ge2.glowMat;
+    this.glbFire1Mesh = ge1.fire;
+    this.glbFire2Mesh = ge2.fire;
+
+    // 4. Async load real Blender-modeled CC-BY-4.0 Airliner GLB
+    const loader = new GLTFLoader();
+    loader.load(
+      './models/rj200.glb',
+      (gltf) => {
+        const model = gltf.scene;
+        // Exact mathematically verified fit: 24.0m wingspan, Nose -> -Z, Tail -> +Z, Up -> +Y
+        model.scale.setScalar(0.6764);
+        model.rotation.y = Math.PI / 2;
+        model.position.set(0, 0.78, -1.2);
+        model.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              if (m instanceof THREE.MeshStandardMaterial) {
+                m.roughness = 0.24;
+                m.metalness = 0.34;
+                m.envMapIntensity = 1.45;
+                if (m.map) {
+                  m.map.anisotropy = 16;
+                  m.map.needsUpdate = true;
+                }
+                m.needsUpdate = true;
+              }
+            }
+          }
+        });
+        this.glbExteriorGroup.add(model);
+        this.glbLoaded = true;
+      },
+      undefined,
+      (err) => {
+        console.warn('GLB airliner fallback active:', err);
+      }
+    );
   }
 
   private initWingtipVortices(): void {
@@ -735,10 +909,12 @@ export class AircraftExterior {
   }
 
   public update(s: AircraftState, mission: MissionConfig, isExteriorView: boolean, dt: number): void {
-    // In interior cockpit view, keep swept wings & twin engines visible outside the side windows (zero fuselage clipping!)
+    // Use real Blender-modeled GLB airliner in exterior 3D views; keep clean side-window wings in interior cockpit!
+    const useGlb = isExteriorView && this.glbLoaded;
     this.root.visible = true;
-    this.fuselageGroup.visible = isExteriorView;
-    this.wingsAndEnginesGroup.visible = true;
+    this.glbExteriorGroup.visible = useGlb;
+    this.fuselageGroup.visible = isExteriorView && !useGlb;
+    this.wingsAndEnginesGroup.visible = !useGlb;
     this.wingsAndEnginesGroup.position.set(0, isExteriorView ? 0 : 0.15, isExteriorView ? 0 : 1.65);
     this.particleGroup.visible = true;
 
@@ -860,8 +1036,13 @@ export class AircraftExterior {
       if (shouldPush) this.vortexSampleTimer = 0;
 
       this.root.updateMatrixWorld();
-      this._tipWorldL.set(-11.95, 1.55, 3.45).applyMatrix4(this.wingsAndEnginesGroup.matrixWorld);
-      this._tipWorldR.set(11.95, 1.55, 3.45).applyMatrix4(this.wingsAndEnginesGroup.matrixWorld);
+      if (useGlb) {
+        this._tipWorldL.set(-11.98, 3.12, 3.71).applyMatrix4(this.root.matrixWorld);
+        this._tipWorldR.set(11.98, 3.12, 3.71).applyMatrix4(this.root.matrixWorld);
+      } else {
+        this._tipWorldL.set(-11.95, 1.55, 3.45).applyMatrix4(this.wingsAndEnginesGroup.matrixWorld);
+        this._tipWorldR.set(11.95, 1.55, 3.45).applyMatrix4(this.wingsAndEnginesGroup.matrixWorld);
+      }
       const tips = [this._tipWorldL, this._tipWorldR];
 
       for (let vIdx = 0; vIdx < 2; vIdx++) {
@@ -994,15 +1175,21 @@ export class AircraftExterior {
     this.elevatorPivot.rotation.x = s.elevatorDeflection * 0.42;
     this.rudderPivot.rotation.y = -s.rudderDeflection * 0.48;
 
-    // Retractable landing gear
+    // Retractable landing gear (synced for both GLB exterior & fallback airframe!)
     const retract = 1 - s.gearPos;
     this.gearNoseGroup.rotation.x = retract * 1.45;
     this.gearLeftGroup.rotation.z = retract * 1.45;
     this.gearRightGroup.rotation.z = -retract * 1.45;
+    this.glbGearNose.rotation.x = retract * 1.45;
+    this.glbGearLeft.rotation.z = retract * 1.45;
+    this.glbGearRight.rotation.z = -retract * 1.45;
     const gearVisible = s.gearPos > 0.04;
     this.gearNoseGroup.visible = gearVisible;
     this.gearLeftGroup.visible = gearVisible;
     this.gearRightGroup.visible = gearVisible;
+    this.glbGearNose.visible = gearVisible;
+    this.glbGearLeft.visible = gearVisible;
+    this.glbGearRight.visible = gearVisible;
     for (const door of this.gearDoors) {
       door.visible = s.gearPos > 0.04;
     }
@@ -1017,21 +1204,40 @@ export class AircraftExterior {
           ? 0.22
           : 0.07;
     this.lightBeamGroup.visible = beamTarget > 0.01;
+    this.glbLightBeamGroup.visible = beamTarget > 0.01;
     this.lightBeamMat.uniforms.uOpacity.value += (beamTarget - this.lightBeamMat.uniforms.uOpacity.value) * Math.min(1, dt * 6);
 
-    // Engine HDR exhaust glow & fire cone
-    this.eng1GlowMat.opacity = s.engines[0].running ? 0.08 + (s.engines[0].n1 / 100) * 0.42 : 0;
-    this.eng2GlowMat.opacity = s.engines[1].running ? 0.08 + (s.engines[1].n1 / 100) * 0.42 : 0;
-    if (s.controls.throttleL < -0.02) this.eng1GlowMat.color.setRGB(2.4, 1.4, 0.25);
-    else this.eng1GlowMat.color.setRGB(0.45, 1.45, 2.4);
-    if (s.controls.throttleR < -0.02) this.eng2GlowMat.color.setRGB(2.4, 1.4, 0.25);
-    else this.eng2GlowMat.color.setRGB(0.45, 1.45, 2.4);
+    // Engine HDR exhaust glow & fire cone (synced on GLB + fallback)
+    const e1Op = s.engines[0].running ? 0.08 + (s.engines[0].n1 / 100) * 0.42 : 0;
+    const e2Op = s.engines[1].running ? 0.08 + (s.engines[1].n1 / 100) * 0.42 : 0;
+    this.eng1GlowMat.opacity = e1Op;
+    this.eng2GlowMat.opacity = e2Op;
+    this.glbEng1GlowMat.opacity = e1Op;
+    this.glbEng2GlowMat.opacity = e2Op;
+    if (s.controls.throttleL < -0.02) {
+      this.eng1GlowMat.color.setRGB(2.4, 1.4, 0.25);
+      this.glbEng1GlowMat.color.setRGB(2.4, 1.4, 0.25);
+    } else {
+      this.eng1GlowMat.color.setRGB(0.45, 1.45, 2.4);
+      this.glbEng1GlowMat.color.setRGB(0.45, 1.45, 2.4);
+    }
+    if (s.controls.throttleR < -0.02) {
+      this.eng2GlowMat.color.setRGB(2.4, 1.4, 0.25);
+      this.glbEng2GlowMat.color.setRGB(2.4, 1.4, 0.25);
+    } else {
+      this.eng2GlowMat.color.setRGB(0.45, 1.45, 2.4);
+      this.glbEng2GlowMat.color.setRGB(0.45, 1.45, 2.4);
+    }
 
     this.fire1Mesh.visible = s.engines[0].onFire;
     this.fire2Mesh.visible = s.engines[1].onFire;
+    this.glbFire1Mesh.visible = s.engines[0].onFire;
+    this.glbFire2Mesh.visible = s.engines[1].onFire;
     if (s.engines[1].onFire) {
       const flicker = 0.85 + Math.sin(s.flightTimeSec * 35) * 0.25;
-      this.fire2Mesh.scale.set(flicker, flicker, 0.9 + Math.cos(s.flightTimeSec * 29) * 0.3);
+      const zScale = 0.9 + Math.cos(s.flightTimeSec * 29) * 0.3;
+      this.fire2Mesh.scale.set(flicker, flicker, zScale);
+      this.glbFire2Mesh.scale.set(flicker, flicker, zScale);
     }
 
     // Strobe, red rotating beacon, and landing lights

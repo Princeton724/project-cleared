@@ -17,6 +17,8 @@ export interface InputCallbacks {
   onToggleAutopilot: () => void;
   onToggleAntiIce: () => void;
   onToggleWipers: () => void;
+  onToggleFpv: () => void;
+  onTogglePopoutMfd: () => void;
   onCycleSpeedbrake: () => void;
   onGamepadClick: (ndcX: number, ndcY: number) => void;
   onFreelookDelta: (dx: number, dy: number) => void;
@@ -33,10 +35,14 @@ export class InputManager {
   private keys = new Set<string>();
   private callbacks: InputCallbacks;
 
-  // Smoothed keyboard control axes
+  // Smoothed keyboard control axes with progressive micro-tap ramp & crisp release
   private kbPitch = 0;
   private kbRoll = 0;
   private kbYaw = 0;
+  private kbRollHoldSec = 0;
+  private kbYawHoldSec = 0;
+  private kbPitchHoldSec = 0;
+  public sensitivity = 1.0;
 
   // Mouse Virtual Yoke state
   public virtualYokeActive = false;
@@ -111,6 +117,8 @@ export class InputManager {
       else if (e.code === 'KeyO') this.callbacks.onToggleAutopilot();
       else if (e.code === 'KeyI') this.callbacks.onToggleAntiIce();
       else if (e.code === 'KeyL') this.callbacks.onToggleWipers();
+      else if (e.code === 'KeyY') this.callbacks.onToggleFpv();
+      else if (e.code === 'KeyN') this.callbacks.onTogglePopoutMfd();
       else if (e.code === 'Slash') this.callbacks.onCycleSpeedbrake();
     });
 
@@ -285,17 +293,38 @@ export class InputManager {
       }
     }
 
-    // 2. Smoothed Keyboard Fallback (damped spring return for realistic feel)
-    const targetKbPitch = (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 0.75 : 0) -
-      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 0.75 : 0);
-    const targetKbRoll = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 0.8 : 0) -
-      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 0.8 : 0);
-    const targetKbYaw = (this.keys.has('KeyE') ? 0.85 : 0) - (this.keys.has('KeyQ') ? 0.85 : 0);
+    // 2. Precision Keyboard Control Law:
+    // Short tap (<0.2s) gives surgical micro-alignment deflection (0.28..0.45); holding ramps smoothly to full authority;
+    // releasing snaps back crisply (rate 12.5) to eliminate sluggish coasting & PIO runway oscillation!
+    const rawKbPitchDir =
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) -
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0);
+    const rawKbRollDir =
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+    const rawKbYawDir = (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0);
 
-    const kRate = 4.2;
-    this.kbPitch += (targetKbPitch - this.kbPitch) * Math.min(1, kRate * dt);
-    this.kbRoll += (targetKbRoll - this.kbRoll) * Math.min(1, kRate * dt);
-    this.kbYaw += (targetKbYaw - this.kbYaw) * Math.min(1, 5.5 * dt);
+    this.kbPitchHoldSec = rawKbPitchDir !== 0 ? Math.min(0.6, this.kbPitchHoldSec + dt) : 0;
+    this.kbRollHoldSec = rawKbRollDir !== 0 ? Math.min(0.6, this.kbRollHoldSec + dt) : 0;
+    this.kbYawHoldSec = rawKbYawDir !== 0 ? Math.min(0.6, this.kbYawHoldSec + dt) : 0;
+
+    const pitchScale = 0.34 + 0.44 * Math.min(1, this.kbPitchHoldSec / 0.40);
+    const rollScale = 0.28 + 0.56 * Math.min(1, this.kbRollHoldSec / 0.42);
+    const yawScale = 0.30 + 0.58 * Math.min(1, this.kbYawHoldSec / 0.38);
+
+    const targetKbPitch = rawKbPitchDir * pitchScale;
+    const targetKbRoll = rawKbRollDir * rollScale;
+    const targetKbYaw = rawKbYawDir * yawScale;
+
+    const pitchRate = rawKbPitchDir !== 0 ? 7.5 : 12.0;
+    const rollRate = rawKbRollDir !== 0 ? 7.2 : 13.0;
+    const yawRate = rawKbYawDir !== 0 ? 7.5 : 12.5;
+    this.kbPitch += (targetKbPitch - this.kbPitch) * Math.min(1, pitchRate * dt);
+    this.kbRoll += (targetKbRoll - this.kbRoll) * Math.min(1, rollRate * dt);
+    this.kbYaw += (targetKbYaw - this.kbYaw) * Math.min(1, yawRate * dt);
+    if (rawKbPitchDir === 0 && Math.abs(this.kbPitch) < 0.004) this.kbPitch = 0;
+    if (rawKbRollDir === 0 && Math.abs(this.kbRoll) < 0.004) this.kbRoll = 0;
+    if (rawKbYawDir === 0 && Math.abs(this.kbYaw) < 0.004) this.kbYaw = 0;
 
     const kbThrottle = (this.keys.has('KeyR') || this.keys.has('Equal') ? 1 : 0) -
       (this.keys.has('KeyF') || this.keys.has('Minus') ? 1 : 0);
@@ -309,7 +338,7 @@ export class InputManager {
       this.vyRoll *= decay;
     }
 
-    // 3. Blend sources cleanly
+    // 3. Blend sources cleanly & apply user-calibrated flight control sensitivity
     let pitch = this.kbPitch + (!this.virtualYokeActive ? this.vyPitch : 0);
     let roll = this.kbRoll + (!this.virtualYokeActive ? this.vyRoll : 0);
     let inputSource: FlightInput['inputSource'] = 'KEYBOARD';
@@ -327,10 +356,11 @@ export class InputManager {
       if (this.gamepadConnected) inputSource = 'GAMEPAD';
     }
 
+    const sens = Math.max(0.45, Math.min(1.6, this.sensitivity));
     return {
-      pitch,
-      roll,
-      yaw: Math.max(-1, Math.min(1, gpYaw + this.kbYaw)),
+      pitch: Math.max(-1, Math.min(1, pitch * sens)),
+      roll: Math.max(-1, Math.min(1, roll * sens)),
+      yaw: Math.max(-1, Math.min(1, (gpYaw + this.kbYaw) * sens)),
       brake: Math.max(gpBrake, kbBrake),
       trimDelta: Math.max(-1, Math.min(1, gpTrim + kbTrim)),
       throttleDelta: Math.max(-1, Math.min(1, gpThrottle + kbThrottle)),

@@ -103,9 +103,14 @@ class FlightGameApp {
       },
     });
     this.guides = new ApproachGuides(this.scene);
-    this.avionics = new AvionicsDisplays();
+    this.avionics = new AvionicsDisplays(this.renderer.capabilities.getMaxAnisotropy());
     this.world = new WorldScene(this.scene, this.sky);
-    this.cockpit = new CockpitScene(this.scene, this.avionics, () => this.sound.playClick());
+    this.cockpit = new CockpitScene(
+      this.scene,
+      this.avionics,
+      () => this.sound.playClick(),
+      () => this.togglePopoutMfd()
+    );
     this.exterior = new AircraftExterior(this.scene);
 
     this.state = createInitialAircraftState(this.currentMission);
@@ -158,6 +163,20 @@ class FlightGameApp {
         this.sound.playClick(1150, 0.02);
       },
       onExitReplay: () => this.exitReplay(),
+      onSetSensitivity: (val) => {
+        this.state.controls.controlSensitivity = val;
+        this.input.sensitivity = val;
+      },
+      onSetRollAssist: (val) => {
+        this.state.controls.rollAssistStrength = val;
+      },
+      onToggleFpv: () => this.toggleFpv(),
+      onToggleYawDamper: () => {
+        this.state.controls.yawDamper = !this.state.controls.yawDamper;
+        this.syncTuningUi();
+        this.sound.playClick(880, 0.025);
+      },
+      onTogglePopoutMfd: () => this.togglePopoutMfd(),
     });
 
     this.input = new InputManager(this.canvas, {
@@ -239,6 +258,12 @@ class FlightGameApp {
           this.sound.playClick(780, 0.03);
         }
       },
+      onToggleFpv: () => {
+        if (this.inFlight && !this.paused) this.toggleFpv();
+      },
+      onTogglePopoutMfd: () => {
+        if (this.inFlight && !this.paused) this.togglePopoutMfd();
+      },
       onCycleSpeedbrake: () => {
         if (this.inFlight && !this.paused) {
           const order: Array<'RET' | 'ARMED' | 'FULL'> = ['RET', 'ARMED', 'FULL'];
@@ -275,6 +300,10 @@ class FlightGameApp {
     this.currentMission = mission;
     this.currentMode = mode;
     this.state = startOnFinal ? createFinalApproachState(mission) : createInitialAircraftState(mission);
+    // Fun mode gives smoother micro-bank auto-level assist (72%); Hardcore gives lighter tactile assist (30%)
+    this.state.controls.rollAssistStrength = mode === 'FUN' ? 0.72 : 0.30;
+    this.state.controls.controlSensitivity = this.input.sensitivity;
+    this.syncTuningUi();
     this.replay.clear();
     this.crashShowcaseTimer = 0;
     this.world.loadMission(mission);
@@ -324,8 +353,25 @@ class FlightGameApp {
     this.sound.playClick(900, 0.03);
   }
 
+  private toggleFpv(): void {
+    this.state.controls.fpvEnabled = !this.state.controls.fpvEnabled;
+    this.syncTuningUi();
+    this.sound.playClick(980, 0.025);
+  }
+
+  private togglePopoutMfd(): void {
+    this.hud.togglePopoutMfd();
+    this.sound.playClick(1080, 0.02);
+  }
+
+  private syncTuningUi(): void {
+    const c = this.state.controls;
+    this.hud.syncTuningUi(c.controlSensitivity, c.rollAssistStrength, c.fpvEnabled, c.yawDamper);
+  }
+
   private togglePause(force?: boolean): void {
     this.paused = force !== undefined ? force : !this.paused;
+    if (this.paused) this.syncTuningUi();
     this.hud.setPaused(this.paused);
     if (this.paused) this.input.toggleVirtualYoke(false);
   }
@@ -600,11 +646,22 @@ class FlightGameApp {
     // Always update 3D visuals, Weather, 3D Approach Guides & Avionics screens
     const visDt = this.paused ? 0 : rawDt;
     this.avionics.update(this.state, this.currentMission);
+    if (this.inFlight && !this.debriefShown) {
+      this.hud.updatePopoutMfd(this.avionics.pfdCanvas, this.avionics.ndCanvas, this.avionics.eicasCanvas);
+    }
     this.world.update(this.state, this.currentMission, visDt);
     this.cockpit.update(this.state, this.currentMission, this.camera, visDt);
     this.exterior.update(this.state, this.currentMission, this.cockpit.isExteriorView, visDt);
     this.weather.update(this.state, this.camera, visDt);
     this.guides.update(this.state, this.currentMission, this.camera, this.inFlight && !this.debriefShown);
+    const showFpv =
+      this.inFlight &&
+      !this.paused &&
+      !this.debriefShown &&
+      (this.cockpit.activePresetIdx === 0 ||
+        this.cockpit.activePresetIdx === 3 ||
+        (this.cockpit.isExteriorView && this.cockpit.exteriorCamMode === 'CHASE'));
+    this.hud.updateFpvHud(this.state, this.camera, showFpv);
     this.composer.render();
 
     requestAnimationFrame((t) => this.loop(t));

@@ -30,6 +30,17 @@
         <div id="trm-dist" class="trm-dist">5.2 NM</div>
       </div>
 
+      <!-- 3D Projected HUD Flight Path Vector ("FPV Birdie") for Surgical Runway Alignment -->
+      <div id="fpv-birdie" class="fpv-birdie hidden">
+        <svg width="56" height="32" viewBox="0 0 56 32" fill="none">
+          <circle cx="28" cy="18" r="6.5" stroke="currentColor" stroke-width="2" />
+          <line x1="6" y1="18" x2="21.5" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <line x1="34.5" y1="18" x2="50" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <line x1="28" y1="11.5" x2="28" y2="3" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        </svg>
+        <div id="fpv-fpa" class="fpv-fpa">-3.0°</div>
+      </div>
+
       <!-- Hover Tooltip & Gamepad Cursor -->
       <div id="cockpit-tooltip" class="hidden"></div>
       <div id="gamepad-cursor" class="hidden"></div>
@@ -52,6 +63,7 @@
           </div>
           <div class="hud-divider"></div>
           <button id="btn-toggle-yoke" class="hud-btn" title="隐藏/显示驾驶盘 (H)">驾驶盘</button>
+          <button id="btn-popout-mfd" class="hud-btn" title="弹出/收起 2D 高清航电放大对照窗 (N)">仪表放大</button>
         </div>
 
         <div id="atc-bar" class="atc-bar">
@@ -119,6 +131,22 @@
         <span id="intercom-text"></span>
       </div>
 
+      <!-- 2D Native-Sharpness Pop-Out MFD Comparison Dock (Shortcut N or click any 3D screen) -->
+      <section id="mfd-popout" class="mfd-popout hidden">
+        <div class="mfd-popout-head">
+          <span class="mfd-popout-title">MFD 高清参数对照窗</span>
+          <div class="mfd-popout-tabs">
+            <button id="mfd-tab-pfdnd" class="mfd-tab active">PFD + ND/VSD</button>
+            <button id="mfd-tab-eicas" class="mfd-tab">PFD + EICAS</button>
+          </div>
+          <button id="btn-close-mfd" class="icon-btn" title="关闭 (N)">✕</button>
+        </div>
+        <div class="mfd-canvas-pair">
+          <canvas id="popout-canvas-l" width="512" height="512"></canvas>
+          <canvas id="popout-canvas-r" width="512" height="512"></canvas>
+        </div>
+      </section>
+
       <!-- Bottom Unified Glass Instrument Dock -->
       <footer id="bottom-hud" class="hidden">
         <div class="telemetry-dock" id="telemetry-strip">
@@ -153,7 +181,7 @@
           <span><b>[/]</b> 襟翼</span>
           <span><b>B</b> 脚刹</span>
           <span><b>Space</b> 虚拟杆</span>
-          <span><b>O</b> AP · <b>I</b> 防冰 · <b>/</b> 减速板 · <b>T</b> 快进 · <b>Esc</b> 暂停</span>
+          <span><b>O</b> AP · <b>I</b> 防冰 · <b>Y</b> 航迹标 · <b>/</b> 减速板 · <b>T</b> 快进 · <b>Esc</b> 暂停</span>
         </div>
       </footer>
 
@@ -294,7 +322,23 @@
         <div class="pause-card">
           <div class="logo-eyebrow">SIMULATION PAUSED</div>
           <h2>飞行已暂停</h2>
-          <p class="subtitle">按 Esc 返回驾驶舱，或直接切入五边 3.4 NM 练习降落</p>
+          <p class="subtitle">按 Esc 返回驾驶舱，可在此实时调校飞控手感与辅助开关</p>
+
+          <div class="tuning-panel">
+            <div class="tuning-row">
+              <div class="tuning-label"><span>飞控灵敏度</span><strong id="val-sens">1.00×</strong></div>
+              <input id="sl-sens" type="range" min="0.5" max="1.5" step="0.05" value="1.0" />
+            </div>
+            <div class="tuning-row">
+              <div class="tuning-label"><span>横滚微调自动回平</span><strong id="val-roll-assist">72%</strong></div>
+              <input id="sl-roll-assist" type="range" min="0" max="1" step="0.05" value="0.72" />
+            </div>
+            <div class="tuning-toggles">
+              <button id="btn-toggle-fpv" class="hud-btn active-soft">FPV 航迹标: 开 (Y)</button>
+              <button id="btn-toggle-yd" class="hud-btn active-soft">YD 偏航阻尼: 开</button>
+            </div>
+          </div>
+
           <div class="pause-actions">
             <button id="btn-pause-resume" class="primary-btn">继续飞行</button>
             <button id="btn-pause-final" class="secondary-btn">从五边 3.4 NM 重练降落</button>

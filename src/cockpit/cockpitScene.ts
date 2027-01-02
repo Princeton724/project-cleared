@@ -27,9 +27,9 @@ export type ExteriorCamMode = 'CHASE' | 'WING' | 'FLYBY';
 export const CAMERA_PRESETS: CameraPreset[] = [
   {
     name: '主仪表',
-    pos: new THREE.Vector3(-0.34, 0.56, 0.48),
-    lookAt: new THREE.Vector3(-0.20, 0.34, -0.82),
-    fov: 62,
+    pos: new THREE.Vector3(-0.24, 0.56, 0.55),
+    lookAt: new THREE.Vector3(-0.12, 0.30, -0.82),
+    fov: 64,
   },
   {
     name: '顶板(6)',
@@ -83,6 +83,58 @@ function makeLabelTexture(
 }
 
 /**
+ * Generates a crisp procedural aviation Circuit Breaker (CB) wall panel texture
+ */
+function makeCircuitBreakerTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 512;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#1b222e';
+  ctx.fillRect(0, 0, 256, 512);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(4, 4, 248, 504);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 14px Consolas, monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('CIRCUIT BREAKERS · P6/P18', 128, 28);
+
+  const rows = 14;
+  const cols = 7;
+  for (let r = 0; r < rows; r++) {
+    const y = 54 + r * 31;
+    // White bus separator rule every 4 rows
+    if (r % 4 === 0) {
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(16, y - 14);
+      ctx.lineTo(240, y - 14);
+      ctx.stroke();
+    }
+    for (let col = 0; col < cols; col++) {
+      const x = 28 + col * 33;
+      const hash = (r * 13 + col * 7) % 11;
+      // Collar ring
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(x, y, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+      // Breaker cap (mostly black, occasional white/amber/green essential bus collar!)
+      ctx.fillStyle = hash === 0 ? '#f59e0b' : hash === 3 ? '#38bdf8' : hash === 7 ? '#e2e8f0' : '#334155';
+      ctx.beginPath();
+      ctx.arc(x, y, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
  * Generates a velvety linear/radial ambient occlusion contact shadow texture for cockpit recesses
  */
 function makeContactAoTexture(radial = false): THREE.CanvasTexture {
@@ -126,14 +178,22 @@ export class CockpitScene {
   private eng1SwitchPivot = new THREE.Group();
   private eng2SwitchPivot = new THREE.Group();
 
-  // Indicator materials
+  // Indicator materials (EFIS + MCP + Autobrake)
   private masterWarnMat!: THREE.MeshBasicMaterial;
   private masterCautMat!: THREE.MeshBasicMaterial;
   private apLedMat!: THREE.MeshBasicMaterial;
+  private fdLedMat!: THREE.MeshBasicMaterial;
+  private fpvLedMat!: THREE.MeshBasicMaterial;
+  private ydLedMat!: THREE.MeshBasicMaterial;
+  private lnavLedMat!: THREE.MeshBasicMaterial;
   private hdgLedMat!: THREE.MeshBasicMaterial;
   private altLedMat!: THREE.MeshBasicMaterial;
+  private vsLedMat!: THREE.MeshBasicMaterial;
   private spdLedMat!: THREE.MeshBasicMaterial;
   private appLedMat!: THREE.MeshBasicMaterial;
+  private autobrakeKnobPivot = new THREE.Group();
+  private autobrakeLedMat!: THREE.MeshBasicMaterial;
+  private ndRangeKnobPivot = new THREE.Group();
 
   // Overhead animated switches & lights
   private ohPwrLever = new THREE.Group();
@@ -178,13 +238,16 @@ export class CockpitScene {
   private flybySideSign: -1 | 1 = 1;
 
   private onControlActuated: () => void;
+  private onTogglePopoutMfd: () => void;
 
   constructor(
     scene: THREE.Scene,
     private avionics: AvionicsDisplays,
-    onControlActuated: () => void
+    onControlActuated: () => void,
+    onTogglePopoutMfd: () => void = () => {}
   ) {
     this.onControlActuated = onControlActuated;
+    this.onTogglePopoutMfd = onTogglePopoutMfd;
     scene.add(this.root);
     this.buildCockpitGeometry();
   }
@@ -246,36 +309,83 @@ export class CockpitScene {
     this.floodLight.position.set(-0.22, 0.42, -0.32);
     this.root.add(this.floodLight);
 
-    // --- 1. Cockpit Shell: Floor, Open Side-Window Ledges, Curved Armored Pillars & Animated Wipers ---
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.06, 2.2), trimBlack);
-    floor.position.set(0, -0.45, 0.1);
+    // --- 1. Watertight 360° Cockpit Shell: Floor, Side Consoles, Rear Bulkhead, Armored Door, CB Panels & Seats ---
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.06, 2.35), trimBlack);
+    floor.position.set(0, -0.45, 0.06);
     floor.receiveShadow = true;
     this.root.add(floor);
 
-    // Lower side console ledges (below y=0.42 so LEFT & RIGHT SIDE WINDOWS open directly onto the wings!)
-    const leftLowerWall = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.86, 2.1), darkMetal);
-    leftLowerWall.position.set(-1.02, -0.02, 0.1);
-    const rightLowerWall = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.86, 2.1), darkMetal);
-    rightLowerWall.position.set(1.02, -0.02, 0.1);
+    // Lower side console ledges (sealed from front panel z=-0.95 to rear bulkhead z=+1.18!)
+    const leftLowerWall = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.90, 2.25), darkMetal);
+    leftLowerWall.position.set(-1.02, -0.02, 0.12);
+    const rightLowerWall = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.90, 2.25), darkMetal);
+    rightLowerWall.position.set(1.02, -0.02, 0.12);
 
-    // Side window armrests + rear cockpit bulkhead + upper side window frames
-    const leftSill = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.055, 1.8), glareDark);
-    leftSill.position.set(-0.98, 0.42, 0.05);
-    const rightSill = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.055, 1.8), glareDark);
-    rightSill.position.set(0.98, 0.42, 0.05);
+    // Side window armrests & upper side rails
+    const leftSill = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.055, 2.05), glareDark);
+    leftSill.position.set(-0.98, 0.42, 0.12);
+    const rightSill = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.055, 2.05), glareDark);
+    rightSill.position.set(0.98, 0.42, 0.12);
 
-    const leftUpperRail = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.08, 1.75), glareDark);
-    leftUpperRail.position.set(-0.98, 1.18, 0.15);
-    const rightUpperRail = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.08, 1.75), glareDark);
-    rightUpperRail.position.set(0.98, 1.18, 0.15);
+    const leftUpperRail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.10, 1.95), glareDark);
+    leftUpperRail.position.set(-0.98, 1.19, 0.22);
+    const rightUpperRail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.10, 1.95), glareDark);
+    rightUpperRail.position.set(0.98, 1.19, 0.22);
 
-    const leftRearPost = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.82, 0.36), darkMetal);
-    leftRearPost.position.set(-1.00, 0.80, 0.92);
-    const rightRearPost = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.82, 0.36), darkMetal);
-    rightRearPost.position.set(1.00, 0.80, 0.92);
+    // Thick rear side window pillars seamlessly joining the rear bulkhead
+    const leftRearPost = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.88, 0.62), darkMetal);
+    leftRearPost.position.set(-1.00, 0.80, 0.88);
+    const rightRearPost = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.88, 0.62), darkMetal);
+    rightRearPost.position.set(1.00, 0.80, 0.88);
 
-    const ceilingRear = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.06, 1.3), glareDark);
-    ceilingRear.position.set(0, 1.24, 0.45);
+    // Full-length sealed ceiling liner (no sky cracks above overhead or behind!)
+    const ceilingLiner = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.08, 1.95), glareDark);
+    ceilingLiner.position.set(0, 1.25, 0.24);
+
+    // Watertight Rear Cockpit Bulkhead Wall (eliminates ALL rear-view clipping/void!)
+    const rearBulkhead = new THREE.Mesh(new THREE.BoxGeometry(2.18, 1.80, 0.10), darkMetal);
+    rearBulkhead.position.set(0, 0.42, 1.16);
+    rearBulkhead.receiveShadow = true;
+
+    // Armored Cockpit Security Door (centered on rear bulkhead)
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.74, 1.60, 0.045), trimBlack);
+    doorFrame.position.set(0, 0.36, 1.10);
+    const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(0.66, 1.54, 0.03), panelGray);
+    doorLeaf.position.set(0, 0.36, 1.09);
+    const doorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.025, 0.055), brushedMetal);
+    doorHandle.position.set(0.24, 0.28, 1.06);
+    const doorPeep = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.02, 12), trimBlack);
+    doorPeep.rotation.x = Math.PI / 2;
+    doorPeep.position.set(0, 0.78, 1.07);
+    const doorPlacard = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.32, 0.085),
+      new THREE.MeshBasicMaterial({ map: makeLabelTexture('FLIGHT DECK\nCREW ONLY', '#1e293b', '#facc15', 256, 72, 22) })
+    );
+    doorPlacard.rotation.y = Math.PI;
+    doorPlacard.position.set(0, 0.64, 1.072);
+
+    // Dual Side Aviation Circuit Breaker (CB) Panels flanking the rear door
+    const cbMat = new THREE.MeshStandardMaterial({
+      map: makeCircuitBreakerTexture(),
+      roughness: 0.68,
+      metalness: 0.22,
+    });
+    const leftCbPanel = new THREE.Mesh(new THREE.BoxGeometry(0.54, 1.12, 0.04), cbMat);
+    leftCbPanel.position.set(-0.68, 0.50, 1.095);
+    const rightCbPanel = new THREE.Mesh(new THREE.BoxGeometry(0.54, 1.12, 0.04), cbMat);
+    rightCbPanel.position.set(0.68, 0.50, 1.095);
+
+    // Red Aviation Halon Fire Extinguisher clipped to rear-right bulkhead corner
+    const extMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.35, metalness: 0.45 });
+    const fireExt = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.36, 12), extMat);
+    fireExt.position.set(0.84, -0.14, 1.02);
+    const fireExtCap = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.04, 0.08, 10), trimBlack);
+    fireExtCap.position.set(0.84, 0.06, 1.02);
+
+    // Subtle Rear Overhead Dome Fill Light so looking backward reveals crisp cockpit details
+    const rearFillLight = new THREE.PointLight(0xb8d4f2, 0.55, 2.8);
+    rearFillLight.position.set(0, 1.08, 0.78);
+
     this.root.add(
       leftLowerWall,
       rightLowerWall,
@@ -285,10 +395,21 @@ export class CockpitScene {
       rightUpperRail,
       leftRearPost,
       rightRearPost,
-      ceilingRear
+      ceilingLiner,
+      rearBulkhead,
+      doorFrame,
+      doorLeaf,
+      doorHandle,
+      doorPeep,
+      doorPlacard,
+      leftCbPanel,
+      rightCbPanel,
+      fireExt,
+      fireExtCap,
+      rearFillLight
     );
 
-    // Subtle tinted side window glass (keeps wings & engines crystal clear outside!)
+    // Subtle tinted side window glass (fits tightly between front pillar and rear post!)
     const sideGlassMat = new THREE.MeshStandardMaterial({
       color: 0x9ec8e8,
       transparent: true,
@@ -298,22 +419,38 @@ export class CockpitScene {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const leftSideGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.48, 0.72), sideGlassMat);
+    const leftSideGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.32, 0.72), sideGlassMat);
     leftSideGlass.rotation.y = Math.PI / 2;
-    leftSideGlass.position.set(-0.98, 0.80, 0.06);
-    const rightSideGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.48, 0.72), sideGlassMat);
+    leftSideGlass.position.set(-0.98, 0.80, -0.04);
+    const rightSideGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.32, 0.72), sideGlassMat);
     rightSideGlass.rotation.y = -Math.PI / 2;
-    rightSideGlass.position.set(0.98, 0.80, 0.06);
+    rightSideGlass.position.set(0.98, 0.80, -0.04);
     this.root.add(leftSideGlass, rightSideGlass);
 
-    // First-Officer contoured seat headrest silhouette on right for cabin depth
-    const foSeatBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.58, 0.09), trimBlack);
-    foSeatBack.position.set(0.44, 0.14, 0.58);
-    foSeatBack.rotation.x = -0.14;
-    const foHeadrest = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.10, 6, 12), glareDark);
-    foHeadrest.rotation.z = Math.PI / 2;
-    foHeadrest.position.set(0.44, 0.50, 0.62);
-    this.root.add(foSeatBack, foHeadrest);
+    // Ergonomic Aviation Seats (First Officer + Captain Seat Back behind pilot camera z=+0.82 so zero near-clip!)
+    const seatFabricMat = new THREE.MeshStandardMaterial({ color: 0x1e242e, roughness: 0.92, metalness: 0.04 });
+    const buildPilotSeat = (sx: number, sz: number) => {
+      const seat = new THREE.Group();
+      seat.position.set(sx, 0, sz);
+      const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.09, 0.44), seatFabricMat);
+      cushion.position.set(0, -0.22, -0.14);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.62, 0.09), seatFabricMat);
+      back.position.set(0, 0.14, 0.04);
+      back.rotation.x = -0.14;
+      const bolsterL = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.56, 0.12), trimBlack);
+      bolsterL.position.set(-0.22, 0.13, 0.02);
+      bolsterL.rotation.x = -0.14;
+      const bolsterR = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.56, 0.12), trimBlack);
+      bolsterR.position.set(0.22, 0.13, 0.02);
+      bolsterR.rotation.x = -0.14;
+      const headrest = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.12, 6, 12), glareDark);
+      headrest.rotation.z = Math.PI / 2;
+      headrest.position.set(0, 0.52, 0.08);
+      seat.add(cushion, back, bolsterL, bolsterR, headrest);
+      this.root.add(seat);
+    };
+    buildPilotSeat(0.46, 0.66); // First Officer seat
+    buildPilotSeat(-0.34, 0.80); // Captain seat behind pilot camera (z=0.55 -> zero clipping!)
 
     // Armored windshield pillars & curved top arch
     const centerPillar = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.90, 0.088), glareDark);
@@ -356,16 +493,16 @@ export class CockpitScene {
     buildWiperArm(this.wiperPivotR, 0.08, 1);
     this.root.add(wiperFrame);
 
-    // Clickable Wiper Toggle Switch neatly placed at center post base (shortcut L)
+    // Clickable Wiper Toggle Switch neatly integrated on far-right glareshield (shortcut L)
     const wiperSwGroup = new THREE.Group();
-    wiperSwGroup.position.set(0.32, 0.43, -0.62);
+    wiperSwGroup.position.set(0.68, 0.415, -0.595);
     const wiperBody = new THREE.Mesh(
-      new THREE.BoxGeometry(0.082, 0.056, 0.028),
+      new THREE.BoxGeometry(0.072, 0.048, 0.024),
       new THREE.MeshStandardMaterial({ map: makeLabelTexture('WIPER\n(L)', '#1e293b', '#f8fafc', 128, 84, 24) })
     );
     this.wiperLedMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-    const wiperLed = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.011, 0.032), this.wiperLedMat);
-    wiperLed.position.set(0, -0.02, 0.002);
+    const wiperLed = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.009, 0.028), this.wiperLedMat);
+    wiperLed.position.set(0, -0.017, 0.002);
     wiperSwGroup.add(wiperBody, wiperLed);
     this.root.add(wiperSwGroup);
     this.addInteractive({
@@ -376,6 +513,27 @@ export class CockpitScene {
       getStateText: () => (this.windshieldRain.wipersOn ? '🔵 雨刷已开启 (AUTO/ON)' : '已关闭 (OFF)'),
       onClick: () => {
         this.windshieldRain.toggleWipers();
+        this.onControlActuated();
+      },
+    });
+
+    // Quick MFD Pop-Out Zoom Button right beside wiper switch (shortcut N)
+    const mfdPopGroup = new THREE.Group();
+    mfdPopGroup.position.set(0.78, 0.415, -0.595);
+    const mfdPopBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.082, 0.048, 0.024),
+      new THREE.MeshStandardMaterial({ map: makeLabelTexture('MFD\nZOOM', '#0f2942', '#7dd3fc', 128, 84, 24) })
+    );
+    mfdPopGroup.add(mfdPopBody);
+    this.root.add(mfdPopGroup);
+    this.addInteractive({
+      id: 'mfd_popout_btn',
+      mesh: mfdPopGroup,
+      title: '高清仪表弹出放大 (快捷键 N)',
+      hint: '左键点击：在屏幕角落弹出/收起 1:1 高清 PFD/ND 对照窗',
+      getStateText: () => '一键开启 / 关闭 2D 高清仪表对照浮窗',
+      onClick: () => {
+        this.onTogglePopoutMfd();
         this.onControlActuated();
       },
     });
@@ -443,29 +601,45 @@ export class CockpitScene {
     glareAo.rotation.x = -0.18;
     this.root.add(glareAo);
 
-    // 3 High-Res Avionics Displays (PFD, ND, EICAS) with recessed metallic frames + contact AO halo
-    const addScreen = (tex: THREE.CanvasTexture, x: number, y: number, w: number, h: number) => {
-      const screenAo = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.11, h + 0.11), aoRadialMat);
+    // Expanded High-Resolution Airliner Avionics Layout:
+    // Left PFD (0.41x0.40) | Center-Left ND+VSD (0.41x0.40) | Center ISFD + Autobrake | Right EICAS (0.37x0.40)
+    const addScreen = (tex: THREE.CanvasTexture, x: number, y: number, w: number, h: number, interactiveId?: string, title?: string) => {
+      const screenAo = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.09, h + 0.09), aoRadialMat);
       screenAo.position.set(x, y, -0.777);
       screenAo.rotation.x = -0.18;
-      const outerFrame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.044, h + 0.044, 0.028), trimBlack);
+      const outerFrame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.038, h + 0.038, 0.028), trimBlack);
       outerFrame.position.set(x, y, -0.774);
       outerFrame.rotation.x = -0.18;
       outerFrame.castShadow = true;
-      const innerRim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.016, h + 0.016, 0.031), darkMetal);
+      const innerRim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.014, h + 0.014, 0.031), darkMetal);
       innerRim.position.set(x, y, -0.772);
       innerRim.rotation.x = -0.18;
       const screen = new THREE.Mesh(
         new THREE.PlaneGeometry(w, h),
         new THREE.MeshBasicMaterial({ map: tex, fog: false })
       );
-      screen.position.set(x, y, -0.755);
+      screen.position.set(x, y, -0.754);
       screen.rotation.x = -0.18;
       this.root.add(screenAo, outerFrame, innerRim, screen);
+
+      if (interactiveId && title) {
+        this.addInteractive({
+          id: interactiveId,
+          mesh: screen,
+          title,
+          hint: '左键点击：弹出 / 收起 2D 高清放大对照浮窗 (快捷键 N)',
+          getStateText: () => '1024px 高清航电屏（点击放大对照）',
+          onClick: () => {
+            this.onTogglePopoutMfd();
+            this.onControlActuated();
+          },
+        });
+      }
     };
-    addScreen(this.avionics.pfdTexture, -0.50, 0.17, 0.36, 0.36);
-    addScreen(this.avionics.ndTexture, -0.09, 0.17, 0.36, 0.36);
-    addScreen(this.avionics.eicasTexture, 0.32, 0.17, 0.35, 0.36);
+    addScreen(this.avionics.pfdTexture, -0.60, 0.155, 0.41, 0.40, 'du_pfd', 'PFD 主飞行显示仪');
+    addScreen(this.avionics.ndTexture, -0.15, 0.155, 0.41, 0.40, 'du_nd', 'ND 导航雷达 & VSD 垂直下滑剖面');
+    addScreen(this.avionics.isfdTexture, 0.165, 0.275, 0.155, 0.155);
+    addScreen(this.avionics.eicasTexture, 0.465, 0.155, 0.37, 0.40, 'du_eicas', 'EICAS 发动机与系统告警屏');
 
     // Floor contact AO shadow beneath center pedestal & rudder footwell
     const pedFloorAo = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 1.05), aoRadialMat);
@@ -510,27 +684,41 @@ export class CockpitScene {
   }
 
   private buildMcpAndGear(): void {
-    // 1. Master Warning & Caution pushbuttons on left glareshield
-    const mwGroup = new THREE.Group();
-    mwGroup.position.set(-0.56, 0.43, -0.62);
-    this.masterWarnMat = new THREE.MeshBasicMaterial({ color: 0x451212 });
-    const warnBtn = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.042, 0.028), this.masterWarnMat);
-    warnBtn.position.set(-0.04, 0, 0);
-    this.masterCautMat = new THREE.MeshBasicMaterial({ color: 0x45320e });
-    const cautBtn = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.042, 0.028), this.masterCautMat);
-    cautBtn.position.set(0.04, 0, 0);
-    const mwLabel = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.16, 0.035),
-      new THREE.MeshBasicMaterial({ map: makeLabelTexture('WARN   CAUT', '#111827', '#f8fafc', 256, 56, 26) })
+    // Full-Width Recessed Dual-Zone Glareshield Control Fascia (EFIS Left + Glowing 7-Segment MCP Center-Right!)
+    const fasciaMat = new THREE.MeshStandardMaterial({ color: 0x161d28, roughness: 0.65, metalness: 0.35 });
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.125, 0.024), fasciaMat);
+    fascia.position.set(0.0, 0.435, -0.618);
+    this.root.add(fascia);
+
+    // Embedded Live 7-Segment LED Readout Strip along Top of MCP (BARO | IAS | HDG | ALT | V/S)
+    const ledStrip = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.86, 0.044),
+      new THREE.MeshBasicMaterial({ map: this.avionics.mcpLedTexture, fog: false })
     );
-    mwLabel.position.set(0, 0.042, 0.01);
+    ledStrip.position.set(0.08, 0.468, -0.602);
+    this.root.add(ledStrip);
+
+    // 1. Master Warning & Caution pushbuttons on far-left glareshield
+    const mwGroup = new THREE.Group();
+    mwGroup.position.set(-0.79, 0.43, -0.602);
+    this.masterWarnMat = new THREE.MeshBasicMaterial({ color: 0x451212 });
+    const warnBtn = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.036, 0.024), this.masterWarnMat);
+    warnBtn.position.set(-0.032, 0, 0);
+    this.masterCautMat = new THREE.MeshBasicMaterial({ color: 0x45320e });
+    const cautBtn = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.036, 0.024), this.masterCautMat);
+    cautBtn.position.set(0.032, 0, 0);
+    const mwLabel = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.13, 0.028),
+      new THREE.MeshBasicMaterial({ map: makeLabelTexture('WARN  CAUT', '#111827', '#f8fafc', 220, 48, 24) })
+    );
+    mwLabel.position.set(0, 0.035, 0.008);
     mwGroup.add(warnBtn, cautBtn, mwLabel);
     this.root.add(mwGroup);
 
     this.addInteractive({
       id: 'master_warn',
       mesh: mwGroup,
-      title: '1. MASTER WARN / CAUT 主警告确认',
+      title: 'MASTER WARN / CAUT 主警告确认',
       hint: '左键点击：消除当前闪烁告警音',
       getStateText: (s) =>
         s.controls.masterWarnLit ? '🔴 红色主警告激活' : s.controls.masterCautionLit ? '🟡 琥珀色注意激活' : '正常待机',
@@ -542,121 +730,156 @@ export class CockpitScene {
       },
     });
 
-    // Helper for MCP buttons & knobs along glare shield face (z = -0.62, y = 0.43)
+    // Helper for compact backlit EFIS/MCP pushbuttons along lower fascia row
     const makeMcpButton = (
       x: number,
+      y: number,
+      w: number,
       label: string,
       ledRef: (mat: THREE.MeshBasicMaterial) => void
     ): THREE.Group => {
       const g = new THREE.Group();
-      g.position.set(x, 0.43, -0.62);
+      g.position.set(x, y, -0.60);
       const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.082, 0.056, 0.028),
-        new THREE.MeshStandardMaterial({ map: makeLabelTexture(label, '#1e293b', '#f8fafc', 128, 84, 28) })
+        new THREE.BoxGeometry(w, 0.044, 0.022),
+        new THREE.MeshStandardMaterial({ map: makeLabelTexture(label, '#1e293b', '#f8fafc', 128, 76, 26) })
       );
       const ledMat = new THREE.MeshBasicMaterial({ color: 0x1e293b });
       ledRef(ledMat);
-      const led = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.012, 0.032), ledMat);
-      led.position.set(0, -0.02, 0.002);
+      const led = new THREE.Mesh(new THREE.BoxGeometry(w * 0.7, 0.009, 0.026), ledMat);
+      led.position.set(0, -0.016, 0.002);
       g.add(body, led);
       this.root.add(g);
       return g;
     };
 
+    // Helper for knurled metallic rotary encoder knobs
     const makeMcpKnob = (
       x: number,
+      y: number,
       label: string,
-      ledRef: (mat: THREE.MeshBasicMaterial) => void
+      ledRef?: (mat: THREE.MeshBasicMaterial) => void,
+      pivotRef?: THREE.Group
     ): THREE.Group => {
       const g = new THREE.Group();
-      g.position.set(x, 0.43, -0.62);
+      g.position.set(x, y, -0.60);
       const plate = new THREE.Mesh(
-        new THREE.BoxGeometry(0.095, 0.075, 0.02),
-        new THREE.MeshStandardMaterial({ map: makeLabelTexture(label, '#111827', '#38bdf8', 128, 96, 26) })
+        new THREE.BoxGeometry(0.088, 0.058, 0.016),
+        new THREE.MeshStandardMaterial({ map: makeLabelTexture(label, '#0f172a', '#7dd3fc', 128, 84, 24) })
       );
+      const knobGroup = pivotRef ?? new THREE.Group();
+      knobGroup.position.set(0, -0.004, 0.020);
       const knob = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.022, 0.024, 0.036, 14),
-        new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.4, roughness: 0.4 })
+        new THREE.CylinderGeometry(0.018, 0.020, 0.032, 16),
+        new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.55, roughness: 0.35 })
       );
       knob.rotation.x = Math.PI / 2;
-      knob.position.set(0, -0.006, 0.022);
-      const ledMat = new THREE.MeshBasicMaterial({ color: 0x1e293b });
-      ledRef(ledMat);
-      const led = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.01, 0.024), ledMat);
-      led.position.set(0, -0.032, 0.004);
-      g.add(plate, knob, led);
+      const pointer = new THREE.Mesh(
+        new THREE.BoxGeometry(0.004, 0.015, 0.006),
+        new THREE.MeshBasicMaterial({ color: 0xf8fafc })
+      );
+      pointer.position.set(0, 0.008, 0.016);
+      knobGroup.add(knob, pointer);
+      g.add(plate, knobGroup);
+      if (ledRef) {
+        const ledMat = new THREE.MeshBasicMaterial({ color: 0x1e293b });
+        ledRef(ledMat);
+        const led = new THREE.Mesh(new THREE.BoxGeometry(0.050, 0.008, 0.020), ledMat);
+        led.position.set(0, -0.024, 0.004);
+        g.add(led);
+      }
       this.root.add(g);
       return g;
     };
 
-    // 2. AP Master
-    const apBtn = makeMcpButton(-0.34, 'AP', (m) => (this.apLedMat = m));
+    // --- LEFT EFIS ZONE (x = -0.67 .. -0.39) ---
+    const fdBtn = makeMcpButton(-0.67, 0.456, 0.062, 'FD', (m) => (this.fdLedMat = m));
     this.addInteractive({
-      id: 'mcp_ap',
-      mesh: apBtn,
-      title: '2. AP 自动驾驶总开关',
-      hint: '左键点击：接通 / 断开自动驾驶',
-      getStateText: (s) => (s.controls.apMaster ? '🟢 已接通 (AP ON)' : '断开 (手动飞控)'),
+      id: 'efis_fd',
+      mesh: fdBtn,
+      title: 'EFIS · FD 飞行指引开关',
+      hint: '左键点击：在 PFD 姿态球开关洋红色飞行指引十字',
+      getStateText: (s) => (s.controls.fdEnabled ? '🟢 FD 指引开启' : '关闭 (OFF)'),
       onClick: (s) => {
-        if (!s.onGround && s.elecMainBusOk && !s.pitotIced) {
-          s.controls.apMaster = !s.controls.apMaster;
-          if (!s.controls.apMaster) s.apDisconnectAlarmTimer = 1.2;
-          this.onControlActuated();
-        }
+        s.controls.fdEnabled = !s.controls.fdEnabled;
+        this.onControlActuated();
       },
     });
 
-    // 3. HDG Knob
-    const hdgKnob = makeMcpKnob(-0.20, 'HDG', (m) => (this.hdgLedMat = m));
+    const fpvBtn = makeMcpButton(-0.60, 0.456, 0.062, 'FPV', (m) => (this.fpvLedMat = m));
     this.addInteractive({
-      id: 'mcp_hdg',
-      mesh: hdgKnob,
-      title: '3. HDG 航向选择旋钮',
-      hint: '滚轮/上下拖：调航向 (±5°) | 左键：开关航向保持',
-      getStateText: (s) => `${String(Math.round(s.controls.hdgSelected)).padStart(3, '0')}° (${s.controls.hdgHold ? '保持中' : '关闭'})`,
+      id: 'efis_fpv',
+      mesh: fpvBtn,
+      title: 'EFIS · FPV 航迹小鸟标 (快捷键 Y)',
+      hint: '左键点击：开启 / 关闭风挡与 PFD 绿色飞行航迹矢量标',
+      getStateText: (s) => (s.controls.fpvEnabled ? '🟢 FPV 航迹标开启' : '关闭 (OFF)'),
       onClick: (s) => {
-        s.controls.hdgHold = !s.controls.hdgHold;
-        if (s.controls.hdgHold) s.controls.appArmed = false;
+        s.controls.fpvEnabled = !s.controls.fpvEnabled;
+        this.onControlActuated();
+      },
+    });
+
+    const ydBtn = makeMcpButton(-0.635, 0.402, 0.095, 'YD DAMP', (m) => (this.ydLedMat = m));
+    this.addInteractive({
+      id: 'efis_yd',
+      mesh: ydBtn,
+      title: 'EFIS · YD 偏航阻尼器',
+      hint: '左键点击：开启 / 关闭偏航阻尼，消除空中蛇形摆头',
+      getStateText: (s) => (s.controls.yawDamper ? '🟢 偏航阻尼已接通 (YD ON)' : '断开 (手动偏航)'),
+      onClick: (s) => {
+        s.controls.yawDamper = !s.controls.yawDamper;
+        this.onControlActuated();
+      },
+    });
+
+    const baroKnob = makeMcpKnob(-0.50, 0.425, 'BARO');
+    this.addInteractive({
+      id: 'efis_baro',
+      mesh: baroKnob,
+      title: 'EFIS · BARO 气压基准旋钮',
+      hint: '滚轮/拖拽调 QNH (±1 hPa) | 左键一键归零 STD 1013',
+      getStateText: (s) => (s.controls.baroHpa === 1013 ? '🔵 STD 1013 hPa' : `QNH ${s.controls.baroHpa} hPa`),
+      onClick: (s) => {
+        s.controls.baroHpa = 1013;
         this.onControlActuated();
       },
       onWheel: (s, dir) => {
-        s.controls.hdgSelected = (s.controls.hdgSelected + dir * 5 + 360) % 360;
+        s.controls.baroHpa = THREE.MathUtils.clamp(s.controls.baroHpa + dir, 980, 1045);
         this.onControlActuated();
       },
       onDragY: (s, dy) => {
-        s.controls.hdgSelected = (s.controls.hdgSelected - dy * 0.4 + 360) % 360;
+        s.controls.baroHpa = THREE.MathUtils.clamp(Math.round(s.controls.baroHpa - dy * 0.15), 980, 1045);
       },
     });
 
-    // 4. ALT Knob
-    const altKnob = makeMcpKnob(-0.07, 'ALT', (m) => (this.altLedMat = m));
+    const ndRngKnob = makeMcpKnob(-0.405, 0.425, 'RNG', undefined, this.ndRangeKnobPivot);
+    const rngSteps: Array<5 | 10 | 20 | 40> = [5, 10, 20, 40];
     this.addInteractive({
-      id: 'mcp_alt',
-      mesh: altKnob,
-      title: '4. ALT 目标高度旋钮',
-      hint: '滚轮/上下拖：调高度 (±500 ft) | 左键：开关高度保持',
-      getStateText: (s) => `${Math.round(s.controls.altSelected)} ft (${s.controls.altHold ? '保持中' : '关闭'})`,
+      id: 'efis_nd_range',
+      mesh: ndRngKnob,
+      title: 'EFIS · ND 雷达量程旋钮',
+      hint: '左键/滚轮切换雷达显示范围：5 / 10 / 20 / 40 NM（五边建议 5 NM）',
+      getStateText: (s) => `🔵 当前雷达量程：${s.controls.ndRangeNm} NM`,
       onClick: (s) => {
-        s.controls.altHold = !s.controls.altHold;
+        const idx = rngSteps.indexOf(s.controls.ndRangeNm);
+        s.controls.ndRangeNm = rngSteps[(idx + 1) % rngSteps.length];
         this.onControlActuated();
       },
       onWheel: (s, dir) => {
-        s.controls.altSelected = THREE.MathUtils.clamp(s.controls.altSelected + dir * 500, 500, 12000);
+        const idx = THREE.MathUtils.clamp(rngSteps.indexOf(s.controls.ndRangeNm) + dir, 0, rngSteps.length - 1);
+        s.controls.ndRangeNm = rngSteps[idx];
         this.onControlActuated();
-      },
-      onDragY: (s, dy) => {
-        s.controls.altSelected = THREE.MathUtils.clamp(s.controls.altSelected - dy * 15, 500, 12000);
       },
     });
 
-    // 5. SPD / A/THR Knob
-    const spdKnob = makeMcpKnob(0.06, 'SPD', (m) => (this.spdLedMat = m));
+    // --- CENTER-RIGHT MCP AUTOFLIGHT ZONE (below 7-Segment LED Strip, y = 0.405) ---
+    const spdKnob = makeMcpKnob(-0.25, 0.405, 'SPD', (m) => (this.spdLedMat = m));
     this.addInteractive({
       id: 'mcp_spd',
       mesh: spdKnob,
-      title: '5. SPD 自动油门与速度旋钮',
-      hint: '滚轮/上下拖：调目标空速 (±5 kt) | 左键：开关自动油门',
-      getStateText: (s) => `${Math.round(s.controls.spdSelected)} kt (${s.controls.athrOn ? 'A/THR ON' : '手动油门'})`,
+      title: 'MCP · SPD 自动油门与速度旋钮',
+      hint: '滚轮/上下拖：调目标空速 (±5 kt) | 左键：开关 A/THR 自动油门',
+      getStateText: (s) => `${Math.round(s.controls.spdSelected)} kt (${s.controls.athrOn ? '🟢 A/THR ON' : '手动油门'})`,
       onClick: (s) => {
         if (!s.onGround && !s.pitotIced) {
           s.controls.athrOn = !s.controls.athrOn;
@@ -672,12 +895,104 @@ export class CockpitScene {
       },
     });
 
-    // 6. APP ILS Button
-    const appBtn = makeMcpButton(0.19, 'APP\nILS', (m) => (this.appLedMat = m));
+    const lnavBtn = makeMcpButton(-0.145, 0.405, 0.072, 'LNAV', (m) => (this.lnavLedMat = m));
+    this.addInteractive({
+      id: 'mcp_lnav',
+      mesh: lnavBtn,
+      title: 'MCP · LNAV 航路自动导航',
+      hint: '左键点击：自动沿洋红航路点飞向目标机场五边',
+      getStateText: (s) => (s.controls.lnavArmed ? '🟢 LNAV 自动航路跟踪中' : '关闭 (HDG/手动)'),
+      onClick: (s) => {
+        s.controls.lnavArmed = !s.controls.lnavArmed;
+        if (s.controls.lnavArmed) {
+          s.controls.hdgHold = false;
+          s.controls.appArmed = false;
+        }
+        this.onControlActuated();
+      },
+    });
+
+    const hdgKnob = makeMcpKnob(-0.04, 0.405, 'HDG', (m) => (this.hdgLedMat = m));
+    this.addInteractive({
+      id: 'mcp_hdg',
+      mesh: hdgKnob,
+      title: 'MCP · HDG 航向选择旋钮',
+      hint: '滚轮/上下拖：调航向 (±5°) | 左键：开关航向保持',
+      getStateText: (s) => `${String(Math.round(s.controls.hdgSelected)).padStart(3, '0')}° (${s.controls.hdgHold ? '🟢 保持中' : '关闭'})`,
+      onClick: (s) => {
+        s.controls.hdgHold = !s.controls.hdgHold;
+        if (s.controls.hdgHold) {
+          s.controls.lnavArmed = false;
+          s.controls.appArmed = false;
+        }
+        this.onControlActuated();
+      },
+      onWheel: (s, dir) => {
+        s.controls.hdgSelected = (s.controls.hdgSelected + dir * 5 + 360) % 360;
+        this.onControlActuated();
+      },
+      onDragY: (s, dy) => {
+        s.controls.hdgSelected = (s.controls.hdgSelected - dy * 0.4 + 360) % 360;
+      },
+    });
+
+    const altKnob = makeMcpKnob(0.085, 0.405, 'ALT', (m) => (this.altLedMat = m));
+    this.addInteractive({
+      id: 'mcp_alt',
+      mesh: altKnob,
+      title: 'MCP · ALT 目标高度旋钮',
+      hint: '滚轮/上下拖：调高度 (±500 ft) | 左键：开关高度保持',
+      getStateText: (s) => `${Math.round(s.controls.altSelected)} ft (${s.controls.altHold ? '🟢 保持中' : '关闭'})`,
+      onClick: (s) => {
+        s.controls.altHold = !s.controls.altHold;
+        if (s.controls.altHold) s.controls.vsHold = false;
+        this.onControlActuated();
+      },
+      onWheel: (s, dir) => {
+        s.controls.altSelected = THREE.MathUtils.clamp(s.controls.altSelected + dir * 500, 500, 12000);
+        this.onControlActuated();
+      },
+      onDragY: (s, dy) => {
+        s.controls.altSelected = THREE.MathUtils.clamp(s.controls.altSelected - dy * 15, 500, 12000);
+      },
+    });
+
+    const vsKnob = makeMcpKnob(0.21, 0.405, 'V/S', (m) => (this.vsLedMat = m));
+    this.addInteractive({
+      id: 'mcp_vs',
+      mesh: vsKnob,
+      title: 'MCP · V/S 垂直速度控制旋钮',
+      hint: '滚轮/上下拖：调爬升/下降率 (±100 fpm) | 左键：接通 V/S 模式',
+      getStateText: (s) =>
+        `${s.controls.vsSelectedFpm >= 0 ? '+' : ''}${Math.round(s.controls.vsSelectedFpm)} fpm (${s.controls.vsHold ? '🟢 V/S 保持中' : '待机'})`,
+      onClick: (s) => {
+        s.controls.vsHold = !s.controls.vsHold;
+        if (s.controls.vsHold) {
+          s.controls.altHold = false;
+          if (Math.abs(s.controls.vsSelectedFpm) < 50) {
+            s.controls.vsSelectedFpm = Math.round(s.vsFpm / 100) * 100;
+          }
+        }
+        this.onControlActuated();
+      },
+      onWheel: (s, dir) => {
+        s.controls.vsHold = true;
+        s.controls.altHold = false;
+        s.controls.vsSelectedFpm = THREE.MathUtils.clamp(s.controls.vsSelectedFpm + dir * 100, -2500, 2500);
+        this.onControlActuated();
+      },
+      onDragY: (s, dy) => {
+        s.controls.vsHold = true;
+        s.controls.altHold = false;
+        s.controls.vsSelectedFpm = THREE.MathUtils.clamp(Math.round((s.controls.vsSelectedFpm - dy * 12) / 50) * 50, -2500, 2500);
+      },
+    });
+
+    const appBtn = makeMcpButton(0.35, 0.405, 0.080, 'APP ILS', (m) => (this.appLedMat = m));
     this.addInteractive({
       id: 'mcp_app',
       mesh: appBtn,
-      title: '6. APP 盲降进近预位',
+      title: 'MCP · APP 盲降进近预位',
       hint: '左键点击：预位/截获 ILS 航向道与 3° 下滑道',
       getStateText: (s) =>
         s.locCaptured && s.gsCaptured
@@ -691,23 +1006,83 @@ export class CockpitScene {
       },
     });
 
-    // 7. Landing Gear Lever + 3 Green/Red Lights on right of EICAS
+    const apBtn = makeMcpButton(0.465, 0.405, 0.082, 'AP CMD', (m) => (this.apLedMat = m));
+    this.addInteractive({
+      id: 'mcp_ap',
+      mesh: apBtn,
+      title: 'MCP · AP 自动驾驶总开关 (快捷键 O)',
+      hint: '左键点击：接通 / 断开自动驾驶',
+      getStateText: (s) => (s.controls.apMaster ? '🟢 已接通 (AP ON)' : '断开 (手动飞控)'),
+      onClick: (s) => {
+        if (!s.onGround && s.elecMainBusOk && !s.pitotIced) {
+          s.controls.apMaster = !s.controls.apMaster;
+          if (!s.controls.apMaster) s.apDisconnectAlarmTimer = 1.2;
+          this.onControlActuated();
+        }
+      },
+    });
+
+    // --- CENTER PANEL: 5-Position AUTOBRAKE Rotary Selector below ISFD (x = +0.165, y = 0.055) ---
+    const abGroup = new THREE.Group();
+    abGroup.position.set(0.165, 0.055, -0.75);
+    abGroup.rotation.x = -0.18;
+    const abPlate = new THREE.Mesh(
+      new THREE.BoxGeometry(0.155, 0.145, 0.02),
+      new THREE.MeshStandardMaterial({
+        map: makeLabelTexture('AUTO BRAKE\nRTO OFF 1 2 MAX', '#151c27', '#e2e8f0', 220, 180, 22),
+      })
+    );
+    this.autobrakeLedMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const abLed = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.012, 0.024), this.autobrakeLedMat);
+    abLed.position.set(0, 0.052, 0.005);
+
+    this.autobrakeKnobPivot.position.set(0, -0.015, 0.022);
+    const abKnob = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.024, 0.027, 0.032, 16),
+      new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6, roughness: 0.35 })
+    );
+    abKnob.rotation.x = Math.PI / 2;
+    const abPtr = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.022, 0.008), new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
+    abPtr.position.set(0, 0.010, 0.016);
+    this.autobrakeKnobPivot.add(abKnob, abPtr);
+    abGroup.add(abPlate, abLed, this.autobrakeKnobPivot);
+    this.root.add(abGroup);
+
+    const abOrder: Array<'RTO' | 'OFF' | 'LOW' | 'MED' | 'MAX'> = ['RTO', 'OFF', 'LOW', 'MED', 'MAX'];
+    this.addInteractive({
+      id: 'autobrake_knob',
+      mesh: abGroup,
+      title: 'AUTOBRAKE 五档自动刹车旋钮',
+      hint: '左键/滚轮切换：RTO(中断起飞) / OFF / LOW / MED / MAX（落地收油门自动建压刹停）',
+      getStateText: (s) => `🔵 当前档位：${s.controls.autobrakeMode}`,
+      onClick: (s) => {
+        const i = abOrder.indexOf(s.controls.autobrakeMode);
+        s.controls.autobrakeMode = abOrder[(i + 1) % abOrder.length];
+        this.onControlActuated();
+      },
+      onWheel: (s, dir) => {
+        const i = THREE.MathUtils.clamp(abOrder.indexOf(s.controls.autobrakeMode) + dir, 0, abOrder.length - 1);
+        s.controls.autobrakeMode = abOrder[i];
+        this.onControlActuated();
+      },
+    });
+
+    // --- FAR-RIGHT PANEL: Landing Gear Lever + 3 Green/Red Lights (x = +0.76, y = 0.18) ---
     const gearGroup = new THREE.Group();
-    gearGroup.position.set(0.62, 0.22, -0.75);
+    gearGroup.position.set(0.76, 0.18, -0.75);
     gearGroup.rotation.x = -0.18;
 
     const gearPlate = new THREE.Mesh(
-      new THREE.BoxGeometry(0.16, 0.24, 0.02),
-      new THREE.MeshStandardMaterial({ map: makeLabelTexture('GEAR\nUP / DN', '#1b2432', '#f8fafc', 160, 220, 26) })
+      new THREE.BoxGeometry(0.16, 0.28, 0.02),
+      new THREE.MeshStandardMaterial({ map: makeLabelTexture('LDG GEAR\nUP / DN', '#1b2432', '#f8fafc', 160, 240, 24) })
     );
     gearGroup.add(gearPlate);
 
-    // 3 LED indicator dots (NOSE / L / R)
     this.gearLedMats = [];
     const ledPositions = [
-      [0, 0.085],
-      [-0.04, 0.055],
-      [0.04, 0.055],
+      [0, 0.095],
+      [-0.04, 0.065],
+      [0.04, 0.065],
     ];
     for (const [lx, ly] of ledPositions) {
       const m = new THREE.MeshBasicMaterial({ color: 0x22c55e });
@@ -737,7 +1112,7 @@ export class CockpitScene {
     this.addInteractive({
       id: 'gear_lever',
       mesh: gearGroup,
-      title: '7. GEAR 起落架手柄 (快捷键 G)',
+      title: 'GEAR 起落架手柄 (快捷键 G)',
       hint: '左键点击：放下 / 收起起落架（限速 200 kt）',
       getStateText: (s) =>
         s.gearJammed
@@ -1305,7 +1680,7 @@ export class CockpitScene {
       }
       return;
     }
-    this.freelookYaw = THREE.MathUtils.clamp(this.freelookYaw - dx * 0.0045, -1.85, 1.85);
+    this.freelookYaw = THREE.MathUtils.clamp(this.freelookYaw - dx * 0.0045, -2.18, 2.18);
     this.freelookPitch = THREE.MathUtils.clamp(this.freelookPitch - dy * 0.0038, -0.75, 0.88);
   }
 
@@ -1377,8 +1752,8 @@ export class CockpitScene {
         const side = this.wingViewSide;
         this.root.updateMatrixWorld();
 
-        const localCam = new THREE.Vector3(side * 1.56, 0.56, -2.25);
-        const baseLookDir = new THREE.Vector3(side * 9.8, -0.72, 5.45).normalize();
+        const localCam = new THREE.Vector3(side * 1.54, 1.32, -3.1);
+        const baseLookDir = new THREE.Vector3(side * 9.8, 0.45, 5.6).normalize();
         const localUp = new THREE.Vector3(0, 1, 0);
         const localRight = new THREE.Vector3().crossVectors(baseLookDir, localUp).normalize();
         const qYaw = new THREE.Quaternion().setFromAxisAngle(localUp, this.exteriorOrbitYaw);
@@ -1581,15 +1956,40 @@ export class CockpitScene {
     this.masterWarnMat.color.setHex(ctrl.masterWarnLit && blink ? 0xff1e27 : 0x451212);
     this.masterCautMat.color.setHex(ctrl.masterCautionLit && blink ? 0xf59e0b : 0x45320e);
 
-    // MCP LEDs
+    // EFIS, MCP & Autobrake LEDs + Rotary Pointer Positions
     const pwr = s.elecMainBusOk;
     this.apLedMat.color.setHex(pwr && ctrl.apMaster ? 0x22c55e : 0x1e293b);
+    this.fdLedMat.color.setHex(pwr && ctrl.fdEnabled ? 0x22c55e : 0x1e293b);
+    this.fpvLedMat.color.setHex(pwr && ctrl.fpvEnabled ? 0x34d399 : 0x1e293b);
+    this.ydLedMat.color.setHex(pwr && ctrl.yawDamper ? 0x22c55e : 0x1e293b);
+    this.lnavLedMat.color.setHex(pwr && ctrl.lnavArmed ? 0x22c55e : 0x1e293b);
     this.hdgLedMat.color.setHex(pwr && ctrl.hdgHold ? 0x22c55e : 0x1e293b);
     this.altLedMat.color.setHex(pwr && ctrl.altHold ? 0x22c55e : 0x1e293b);
+    this.vsLedMat.color.setHex(pwr && ctrl.vsHold ? 0x34d399 : 0x1e293b);
     this.spdLedMat.color.setHex(pwr && ctrl.athrOn ? 0x22c55e : 0x1e293b);
     this.appLedMat.color.setHex(
       pwr && (s.locCaptured || s.gsCaptured) ? 0x22c55e : pwr && ctrl.appArmed ? 0x38bdf8 : 0x1e293b
     );
+
+    const abAngles: Record<typeof ctrl.autobrakeMode, number> = {
+      RTO: 1.0,
+      OFF: 0.5,
+      LOW: 0.0,
+      MED: -0.5,
+      MAX: -1.0,
+    };
+    this.autobrakeKnobPivot.rotation.z = abAngles[ctrl.autobrakeMode];
+    this.autobrakeLedMat.color.setHex(
+      !pwr || ctrl.autobrakeMode === 'OFF' ? 0x1e293b : ctrl.autobrakeMode === 'RTO' ? 0xf59e0b : 0x38bdf8
+    );
+
+    const rngAngles: Record<typeof ctrl.ndRangeNm, number> = {
+      5: 0.9,
+      10: 0.3,
+      20: -0.3,
+      40: -0.9,
+    };
+    this.ndRangeKnobPivot.rotation.z = rngAngles[ctrl.ndRangeNm];
 
     // Overhead LEDs & Fire Handles
     this.ohPwrLever.rotation.x =

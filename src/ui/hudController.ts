@@ -48,6 +48,11 @@ export interface HudCallbacks {
   onReplayScrub: (sec: number) => void;
   onReplayCameraMode: (mode: ExteriorCamMode) => void;
   onExitReplay: () => void;
+  onSetSensitivity: (val: number) => void;
+  onSetRollAssist: (val: number) => void;
+  onToggleFpv: () => void;
+  onToggleYawDamper: () => void;
+  onTogglePopoutMfd: () => void;
 }
 
 export class HudController {
@@ -80,6 +85,15 @@ export class HudController {
   private extCallout = document.getElementById('ext-callout')!;
   private extHint = document.getElementById('ext-hint')!;
   private extCamBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.ext-cam-btn'));
+  private fpvBirdieEl = document.getElementById('fpv-birdie')!;
+  private fpvFpaEl = document.getElementById('fpv-fpa')!;
+  private slSens = document.getElementById('sl-sens') as HTMLInputElement;
+  private valSens = document.getElementById('val-sens')!;
+  private slRollAssist = document.getElementById('sl-roll-assist') as HTMLInputElement;
+  private valRollAssist = document.getElementById('val-roll-assist')!;
+  private btnToggleFpv = document.getElementById('btn-toggle-fpv')!;
+  private btnToggleYd = document.getElementById('btn-toggle-yd')!;
+  private _fpvProj = new THREE.Vector3();
 
   private atcBar = document.getElementById('atc-bar')!;
   private atcText = document.getElementById('atc-text')!;
@@ -88,6 +102,16 @@ export class HudController {
   private intercomText = document.getElementById('intercom-text')!;
   private inputBadge = document.getElementById('input-badge')!;
   private btnToggleYoke = document.getElementById('btn-toggle-yoke')!;
+  private btnPopoutMfd = document.getElementById('btn-popout-mfd')!;
+  private mfdPopoutEl = document.getElementById('mfd-popout')!;
+  private mfdTabPfdNd = document.getElementById('mfd-tab-pfdnd')!;
+  private mfdTabEicas = document.getElementById('mfd-tab-eicas')!;
+  private popoutCanvasL = document.getElementById('popout-canvas-l') as HTMLCanvasElement;
+  private popoutCanvasR = document.getElementById('popout-canvas-r') as HTMLCanvasElement;
+  private popoutCtxL = this.popoutCanvasL.getContext('2d')!;
+  private popoutCtxR = this.popoutCanvasR.getContext('2d')!;
+  public popoutMfdOpen = false;
+  private popoutRightMode: 'ND' | 'EICAS' = 'ND';
   private btnAudio = document.getElementById('btn-audio')!;
   private btnWeather = document.getElementById('btn-weather')!;
   private btnTimeScale = document.getElementById('btn-timescale')!;
@@ -199,6 +223,18 @@ export class HudController {
   private bindUiEvents(): void {
     document.getElementById('btn-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
     this.btnToggleYoke.addEventListener('click', () => this.callbacks.onToggleYoke());
+    this.btnPopoutMfd.addEventListener('click', () => this.callbacks.onTogglePopoutMfd());
+    document.getElementById('btn-close-mfd')!.addEventListener('click', () => this.callbacks.onTogglePopoutMfd());
+    this.mfdTabPfdNd.addEventListener('click', () => {
+      this.popoutRightMode = 'ND';
+      this.mfdTabPfdNd.classList.add('active');
+      this.mfdTabEicas.classList.remove('active');
+    });
+    this.mfdTabEicas.addEventListener('click', () => {
+      this.popoutRightMode = 'EICAS';
+      this.mfdTabEicas.classList.add('active');
+      this.mfdTabPfdNd.classList.remove('active');
+    });
     this.btnAtcAck.addEventListener('click', () => this.callbacks.onAtcAck());
     this.btnAudio.addEventListener('click', () => this.callbacks.onToggleMute());
     this.btnWeather.addEventListener('click', () => this.callbacks.onCycleWeather());
@@ -211,6 +247,19 @@ export class HudController {
     document.getElementById('btn-pause-final')!.addEventListener('click', () => this.callbacks.onRetryFinal());
     document.getElementById('btn-pause-restart')!.addEventListener('click', () => this.callbacks.onRetry());
     document.getElementById('btn-pause-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
+
+    this.slSens.addEventListener('input', () => {
+      const v = Number(this.slSens.value);
+      this.valSens.textContent = `${v.toFixed(2)}×`;
+      this.callbacks.onSetSensitivity(v);
+    });
+    this.slRollAssist.addEventListener('input', () => {
+      const v = Number(this.slRollAssist.value);
+      this.valRollAssist.textContent = `${Math.round(v * 100)}%`;
+      this.callbacks.onSetRollAssist(v);
+    });
+    this.btnToggleFpv.addEventListener('click', () => this.callbacks.onToggleFpv());
+    this.btnToggleYd.addEventListener('click', () => this.callbacks.onToggleYawDamper());
 
     this.camBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -291,6 +340,10 @@ export class HudController {
     this.qrhPanel.classList.add('hidden');
     this.intercomToast.classList.add('hidden');
     this.replayBar.classList.add('hidden');
+    this.fpvBirdieEl.classList.add('hidden');
+    this.mfdPopoutEl.classList.add('hidden');
+    this.popoutMfdOpen = false;
+    this.btnPopoutMfd.classList.remove('active-soft');
     this.lightningFlashEl.style.opacity = '0';
     this.frostOverlayEl.style.opacity = '0';
   }
@@ -354,6 +407,23 @@ export class HudController {
     this.btnToggleYoke.textContent = hidden ? '驾驶盘:隐' : '驾驶盘';
   }
 
+  public togglePopoutMfd(force?: boolean): void {
+    this.popoutMfdOpen = force !== undefined ? force : !this.popoutMfdOpen;
+    this.mfdPopoutEl.classList.toggle('hidden', !this.popoutMfdOpen);
+    this.btnPopoutMfd.classList.toggle('active-soft', this.popoutMfdOpen);
+  }
+
+  public updatePopoutMfd(
+    pfdCanvas: HTMLCanvasElement,
+    ndCanvas: HTMLCanvasElement,
+    eicasCanvas: HTMLCanvasElement
+  ): void {
+    if (!this.popoutMfdOpen) return;
+    this.popoutCtxL.drawImage(pfdCanvas, 0, 0, 512, 512);
+    const rightSrc = this.popoutRightMode === 'ND' ? ndCanvas : eicasCanvas;
+    this.popoutCtxR.drawImage(rightSrc, 0, 0, 512, 512);
+  }
+
   public setAudioBtnState(muted: boolean): void {
     this.btnAudio.innerHTML = muted
       ? '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 6v4h3l4 3V3l-4 3h-3z"/><path d="M11.5 6l3 4M14.5 6l-3 4"/></svg>'
@@ -372,6 +442,52 @@ export class HudController {
 
   public setPaused(paused: boolean): void {
     this.pauseOverlay.classList.toggle('hidden', !paused);
+  }
+
+  public syncTuningUi(sens: number, rollAssist: number, fpvOn: boolean, ydOn: boolean): void {
+    this.slSens.value = sens.toFixed(2);
+    this.valSens.textContent = `${sens.toFixed(2)}×`;
+    this.slRollAssist.value = rollAssist.toFixed(2);
+    this.valRollAssist.textContent = `${Math.round(rollAssist * 100)}%`;
+    this.btnToggleFpv.textContent = fpvOn ? 'FPV 航迹标: 开 (Y)' : 'FPV 航迹标: 关 (Y)';
+    this.btnToggleFpv.classList.toggle('active-soft', fpvOn);
+    this.btnToggleYd.textContent = ydOn ? 'YD 偏航阻尼: 开' : 'YD 偏航阻尼: 关';
+    this.btnToggleYd.classList.toggle('active-soft', ydOn);
+  }
+
+  public updateFpvHud(s: AircraftState, camera: THREE.PerspectiveCamera, allowShow: boolean): void {
+    const speedMs = Math.hypot(s.vx, s.vy, s.vz);
+    if (!allowShow || !s.controls.fpvEnabled || s.onGround || speedMs < 18) {
+      this.fpvBirdieEl.classList.add('hidden');
+      return;
+    }
+    // Project distant 3D velocity ray (1800m ahead -> zero parallax!) onto screen
+    this._fpvProj.set(
+      s.x + (s.vx / speedMs) * 1800,
+      s.y + (s.vy / speedMs) * 1800,
+      s.z + (s.vz / speedMs) * 1800
+    );
+    this._fpvProj.project(camera);
+
+    if (
+      this._fpvProj.z >= 1 ||
+      Math.abs(this._fpvProj.x) > 0.94 ||
+      Math.abs(this._fpvProj.y) > 0.86
+    ) {
+      this.fpvBirdieEl.classList.add('hidden');
+      return;
+    }
+
+    const px = (this._fpvProj.x * 0.5 + 0.5) * window.innerWidth;
+    const py = (-this._fpvProj.y * 0.5 + 0.5) * window.innerHeight;
+    this.fpvBirdieEl.classList.remove('hidden');
+    this.fpvBirdieEl.style.left = `${px}px`;
+    this.fpvBirdieEl.style.top = `${py}px`;
+
+    const fpaDeg = THREE.MathUtils.radToDeg(s.flightPathPitchRad);
+    const aligned = s.ilsInRange && Math.abs(s.locDevDots) < 0.35;
+    this.fpvBirdieEl.classList.toggle('aligned', aligned);
+    this.fpvFpaEl.textContent = `${fpaDeg >= 0 ? '+' : ''}${fpaDeg.toFixed(1)}°`;
   }
 
   public toggleQrh(force?: boolean): void {

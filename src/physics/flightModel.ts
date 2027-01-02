@@ -371,11 +371,23 @@ export function stepFlightPhysics(
     s.pitotFrozenIas = s.iasKts;
   }
 
-  // Angle of Attack & Sideslip
+  // Angle of Attack, Sideslip & True 3D Flight Path Vector (for FPV Birdie!)
   const aoaRad = tasMs > 5 ? Math.atan2(-vUp, Math.max(1, vForward)) : 0;
   const slipRad = tasMs > 5 ? Math.atan2(vRight, Math.max(1, vForward)) : 0;
   s.aoaDeg = THREE.MathUtils.radToDeg(aoaRad);
   s.slipDeg = THREE.MathUtils.radToDeg(slipRad);
+
+  const groundSpeedMs = Math.hypot(s.vx, s.vz);
+  if (groundSpeedMs > 10) {
+    s.flightPathPitchRad = Math.atan2(s.vy, groundSpeedMs);
+    const trackDeg = wrapDeg(THREE.MathUtils.radToDeg(Math.atan2(s.vx, -s.vz)));
+    s.flightPathYawRad = THREE.MathUtils.degToRad(trackDeg);
+    s.trackDriftDeg = shortestAngleDeg(THREE.MathUtils.radToDeg(s.headingRad), trackDeg);
+  } else {
+    s.flightPathPitchRad = s.pitchRad;
+    s.flightPathYawRad = s.headingRad;
+    s.trackDriftDeg = 0;
+  }
 
   // 5. Autopilot & Flight Director Controller (PID)
   updateAutopilotAndControls(s, input, mission, dt);
@@ -454,22 +466,33 @@ export function stepFlightPhysics(
     stallRollKick = Math.sin(s.flightTimeSec * 8.5) * 0.25;
   }
 
-  // Roll moment: ailerons + dihedral stability + mild spiral leveling + fuel imbalance + storm turbulence
+  // Roll moment: precision anti-PIO roll damping + smooth micro-bank auto-leveling within ±15 deg
   const fuelImbalance = clamp((s.fuelRightKg - s.fuelLeftKg) / 1600, -1, 1);
-  const gentleSpiralStability = Math.abs(s.aileronDeflection) < 0.05 ? -s.bankRad * 0.14 : 0;
-  const rollTorque =
-    (s.aileronDeflection * 1.05 - slipRad * 0.22 + fuelImbalance * 0.22 + gentleSpiralStability) * controlEff +
-    stallRollKick +
-    (!s.onGround && stormTurb > 0.1 ? Math.sin(s.flightTimeSec * 4.6) * stormTurb * 0.32 : 0);
-  const rollDamping = -s.rollRate * (3.2 + controlEff * 3.0);
-  const rollAccel = rollTorque * 2.1 + rollDamping;
+  const stickCentered = Math.abs(s.aileronDeflection) < 0.04 && !ctrl.apMaster;
+  const absBankDeg = Math.abs(THREE.MathUtils.radToDeg(s.bankRad));
+  // Smooth wings-level assist in micro-alignment zone (<15 deg), fading cleanly to 0 for steep intentional turns
+  const microBankWeight = 1 - clamp((absBankDeg - 10) / 6, 0, 1);
+  const rollAssistGain = clamp(ctrl.rollAssistStrength, 0, 1);
+  const levelStability = stickCentered
+    ? -s.bankRad * (0.22 + rollAssistGain * 1.48 * microBankWeight)
+    : 0;
 
-  // Yaw moment: FIXED weathervane stability (+slipRad restores nose INTO airflow, eliminating death-spiral!)
+  const rollTorque =
+    (s.aileronDeflection * 0.96 - slipRad * 0.16 + fuelImbalance * 0.22 + levelStability) * controlEff +
+    stallRollKick +
+    (!s.onGround && stormTurb > 0.1 ? Math.sin(s.flightTimeSec * 4.6) * stormTurb * 0.28 : 0);
+  // Crisp roll-rate stopping damping when stick is released (eliminates coasting overshoot!)
+  const rollDampMul = stickCentered ? 1.65 : 1.0;
+  const rollDamping = -s.rollRate * (3.6 + controlEff * 3.1) * rollDampMul;
+  const rollAccel = rollTorque * 1.85 + rollDamping;
+
+  // Yaw moment: calibrated weathervane stability + real Yaw Damper (YD) for smooth linear de-crab alignment
   const asymThrustFrac = (s.engines[0].thrustN - s.engines[1].thrustN) / MAX_THRUST_PER_ENG_N;
+  const ydActive = ctrl.yawDamper && s.elecMainBusOk;
   const yawTorque =
-    (s.rudderDeflection * 0.95 + slipRad * 2.2 + asymThrustFrac * 0.48) * Math.max(0.25, controlEff);
-  const yawDamping = -s.yawRate * (3.4 + controlEff * 2.8);
-  const yawAccel = yawTorque * 1.45 + yawDamping;
+    (s.rudderDeflection * 0.92 + slipRad * 1.15 + asymThrustFrac * 0.48) * Math.max(0.25, controlEff);
+  const yawDamping = -s.yawRate * ((ydActive ? 5.8 : 3.2) + controlEff * 2.8);
+  const yawAccel = yawTorque * 1.38 + yawDamping;
 
   // 8. Ground / 3-Point Gear Physics (Pitching Carrier Deck + Catapult + Sloped Lukla Cliff + Cows!)
   s.sparkBurstTimer = Math.max(0, s.sparkBurstTimer - dt);
@@ -705,11 +728,29 @@ export function stepFlightPhysics(
     _force.x += _right.x * latFriction;
     _force.z += _right.z * latFriction;
 
-    // Rolling resistance + Brakes + Massive Carrier Arresting Cable Trap Deceleration!
+    // Rolling resistance + Manual Brakes + 5-Position Autobrake (RTO/LOW/MED/MAX) + Carrier Cable!
     let brakeCmd = input.brake;
-    if (ctrl.parkingBrake) brakeCmd = 1.0;
-    else if (s.touchdownRecorded && ctrl.throttleL <= 0.05 && ctrl.throttleR <= 0.05 && s.hydPressurePsi > 1200) {
-      brakeCmd = Math.max(brakeCmd, 0.42);
+    if (ctrl.parkingBrake) {
+      brakeCmd = 1.0;
+    } else if (
+      ctrl.autobrakeMode === 'RTO' &&
+      !s.hasTakenOff &&
+      s.groundSpeedKts > 55 &&
+      ctrl.throttleL <= 0.05 &&
+      ctrl.throttleR <= 0.05
+    ) {
+      // Rejected Takeoff (RTO) automatic maximum braking!
+      brakeCmd = Math.max(brakeCmd, 0.95);
+    } else if (s.touchdownRecorded && ctrl.throttleL <= 0.08 && ctrl.throttleR <= 0.08 && s.hydPressurePsi > 1200) {
+      const abForce =
+        ctrl.autobrakeMode === 'MAX'
+          ? 0.88
+          : ctrl.autobrakeMode === 'MED'
+            ? 0.56
+            : ctrl.autobrakeMode === 'LOW'
+              ? 0.30
+              : 0;
+      brakeCmd = Math.max(brakeCmd, abForce);
     }
     const offRunwayDrag = rwyCheck.onRunway ? (isDirt ? 0.055 : 0.018) : 0.14;
     const wetPen = mission.runwayWet || s.activeWeather !== 'CLEAR';
@@ -747,11 +788,11 @@ export function stepFlightPhysics(
       }
     }
 
-    // Nosewheel steering + rudder steering on ground
+    // Nosewheel steering + rudder steering on ground (attenuated gently at high roll speed for dead-straight tracking)
     const steerRate =
       s.groundSpeedKts < 45
-        ? s.rudderDeflection * 0.45 * clamp(s.groundSpeedKts / 8, 0, 1)
-        : s.rudderDeflection * 0.16;
+        ? s.rudderDeflection * 0.42 * clamp(s.groundSpeedKts / 8, 0, 1)
+        : s.rudderDeflection * 0.125;
     const asymGroundYaw = asymThrustFrac * 0.09 * clamp(s.groundSpeedKts / 30, 0, 1);
     s.headingRad = THREE.MathUtils.degToRad(wrapDeg(THREE.MathUtils.radToDeg(s.headingRad + (steerRate + asymGroundYaw) * dt)));
     s.yawRate = steerRate;
@@ -769,17 +810,17 @@ export function stepFlightPhysics(
 
     // Integrate airborne rotational rates
     s.pitchRate = clamp(s.pitchRate + pitchAccel * dt, -0.65, 0.65);
-    s.rollRate = clamp(s.rollRate + rollAccel * dt, -0.95, 0.95);
+    s.rollRate = clamp(s.rollRate + rollAccel * dt, -0.88, 0.88);
     s.yawRate = clamp(s.yawRate + yawAccel * dt, -0.45, 0.45);
 
     s.pitchRad = clamp(s.pitchRad + s.pitchRate * dt, -Math.PI * 0.38, Math.PI * 0.38);
     s.bankRad = clamp(s.bankRad + s.rollRate * dt, -Math.PI * 0.44, Math.PI * 0.44);
 
-    // Smooth coordinated turn rate blended with aerodynamic yaw
+    // Smooth coordinated turn rate blended with crisp de-crab aerodynamic yaw
     const turnRateRad =
       tasMs > 28 ? (GRAVITY * Math.tan(clamp(s.bankRad, -0.95, 0.95))) / tasMs : 0;
     s.headingRad = THREE.MathUtils.degToRad(
-      wrapDeg(THREE.MathUtils.radToDeg(s.headingRad + (turnRateRad * 0.85 + s.yawRate * 0.45) * dt))
+      wrapDeg(THREE.MathUtils.radToDeg(s.headingRad + (turnRateRad * 0.90 + s.yawRate * 0.72) * dt))
     );
   }
 
@@ -848,6 +889,12 @@ function updateAutopilotAndControls(
     const desiredHdg = wrapDeg(rwyHdg + interceptCourse);
     const err = shortestAngleDeg(curHdgDeg, desiredHdg);
     targetBankDeg = clamp(err * 1.4, -25, 25);
+  } else if (ctrl.lnavArmed && mission.waypoints.length > 0) {
+    // LNAV: follow active waypoint automatically along the flight plan!
+    const wp = mission.waypoints[Math.min(s.activeWaypointIdx, mission.waypoints.length - 1)];
+    const brg = wrapDeg(THREE.MathUtils.radToDeg(Math.atan2(wp.x - s.x, -(wp.z - s.z))));
+    const err = shortestAngleDeg(curHdgDeg, brg);
+    targetBankDeg = clamp(err * 1.35, -25, 25);
   } else if (ctrl.hdgHold) {
     const err = shortestAngleDeg(curHdgDeg, ctrl.hdgSelected);
     targetBankDeg = clamp(err * 1.35, -25, 25);
@@ -858,6 +905,15 @@ function updateAutopilotAndControls(
     const targetVsFpm = -s.groundSpeedKts * 5.2 + s.gsDevDots * 420;
     const vsErr = targetVsFpm - s.vsFpm;
     targetPitchDeg = clamp(1.2 + vsErr * 0.0045, -7, 8);
+  } else if (ctrl.vsHold) {
+    // V/S Vertical Speed mode (automatically captures selected ALT when approaching it!)
+    const altErrFt = ctrl.altSelected - s.altitudeFt;
+    if (Math.abs(altErrFt) < 120 && Math.sign(ctrl.vsSelectedFpm) === Math.sign(altErrFt)) {
+      ctrl.vsHold = false;
+      ctrl.altHold = true;
+    }
+    const vsErr = ctrl.vsSelectedFpm - s.vsFpm;
+    targetPitchDeg = clamp(2.0 + vsErr * 0.0045, -9, 13);
   } else if (ctrl.altHold) {
     const altErrFt = ctrl.altSelected - s.altitudeFt;
     const targetVsFpm = clamp(altErrFt * 2.4, -1800, 2200);

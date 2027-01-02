@@ -1635,3 +1635,164 @@ body,
   padding: 6px 14px;
   font-size: 12px;
 }
+
+
+/* =========================================================
+   3D PROJECTED HUD FLIGHT PATH VECTOR ("FPV BIRDIE")
+   ========================================================= */
+.fpv-birdie {
+  position: fixed;
+  transform: translate(-50%, -56%);
+  pointer-events: none;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  color: rgba(52, 211, 153, 0.92);
+  filter: drop-shadow(0 0 6px rgba(16, 185, 129, 0.55));
+}
+
+.fpv-birdie.aligned {
+  color: #6ee7b7;
+  filter: drop-shadow(0 0 9px rgba(52, 211, 153, 0.85));
+}
+
+.fpv-fpa {
+  margin-top: -2px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(167, 243, 208, 0.92);
+  background: rgba(7, 10, 16, 0.52);
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(52, 211, 153, 0.25);
+}
+
+/* =========================================================
+   PAUSE MENU LIVE FLIGHT-FEEL TUNING PANEL
+   ========================================================= */
+.tuning-panel {
+  margin: 14px 0 18px;
+  padding: 12px 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  text-align: left;
+}
+
+.tuning-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tuning-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.tuning-label strong {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ivory);
+  font-weight: 600;
+}
+
+.tuning-row input[type='range'] {
+  width: 100%;
+  height: 4px;
+  accent-color: var(--ivory);
+  cursor: pointer;
+}
+
+.tuning-toggles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.tuning-toggles .hud-btn {
+  justify-content: center;
+  padding: 6px 10px;
+}
+
+
+/* =========================================================
+   2D NATIVE-SHARPNESS POP-OUT MFD COMPARISON DOCK
+   ========================================================= */
+.mfd-popout {
+  position: fixed;
+  right: 16px;
+  bottom: 84px;
+  padding: 8px 10px 10px;
+  background: var(--glass-elevated);
+  backdrop-filter: blur(20px) saturate(145%);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 12px;
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.55);
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mfd-popout-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mfd-popout-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ivory);
+}
+
+.mfd-popout-tabs {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--hairline);
+  border-radius: 7px;
+}
+
+.mfd-tab {
+  padding: 3px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+
+.mfd-tab.active {
+  background: rgba(242, 240, 233, 0.14);
+  color: var(--ivory);
+  font-weight: 600;
+}
+
+.mfd-canvas-pair {
+  display: flex;
+  gap: 8px;
+}
+
+.mfd-canvas-pair canvas {
+  width: 268px;
+  height: 268px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: #040810;
+}
